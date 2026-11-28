@@ -78,6 +78,9 @@ try:
     host("ip", "-n", NS, "link", "set", PEER, "up", check=True)
     host("ip", "-n", NS, "link", "set", "lo", "up", check=True)
     host("ip", "link", "set", PARENT, "up", check=True)
+    # Let the peer answer an ICMP echo to a multicast group (the kernel ignores one by default),
+    # so the multicast check below tests delivery over the segment, not this sysctl.
+    host("ip", "netns", "exec", NS, "sysctl", "-wq", "net.ipv4.icmp_echo_ignore_broadcasts=0", check=True)
 except (RuntimeError, OSError, subprocess.SubprocessError) as e:
     t.skip("cannot build the LAN: %s" % e)
 
