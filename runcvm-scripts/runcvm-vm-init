@@ -635,6 +635,15 @@ read -r CONSOLE_DEVICE </.runcvm/console
 # specify 'ConditionVirtualization=!container'
 [ -f "/.dockerenv" ] && busybox mv /.dockerenv /.dockerenv.runcvm
 
+# When vsock exec is enabled (RUNCVM_VSOCK=1), load the vsock transport so the VM's vsock device
+# works. 'docker exec' then reaches dropbear over it: a socat bridge (started in each init mode
+# below) forwards the VM's vsock port to dropbear's TCP port, and vhost-device-vsock presents that
+# vsock port on the host (see runcvm-ctr-qemu and runcvm-ctr-exec). A '|| true' keeps going where
+# the transport is built into the kernel.
+if [ "$RUNCVM_VSOCK" = "1" ]; then
+  busybox modprobe vmw_vsock_virtio_transport 2>/dev/null || true
+fi
+
 if [ "$RUNCVM_INIT" = "1" ]; then
   # If launched with '--init' (or --env=RUNCVM_INIT=1) then run our own init in place of Docker's/Podman's.
 
@@ -646,6 +655,9 @@ null::ctrlaltdel:$RUNCVM_GUEST/bin/poweroff
 null::restart:$RUNCVM_GUEST/bin/poweroff
 null::shutdown:$RUNCVM_GUEST/scripts/runcvm-vm-shutdown
 _EOE_
+
+  # Where vsock exec is enabled, bridge the VM's vsock port to dropbear (see the module load above).
+  [ "$RUNCVM_VSOCK" = "1" ] && echo "null::respawn:$RUNCVM_GUEST/usr/bin/socat VSOCK-LISTEN:$SSHD_PORT,fork,reuseaddr TCP:127.0.0.1:$SSHD_PORT" >>/etc/inittab
 
   # Allow runcvm-vm-start to run once (and only once)
   rm -f /.runcvm/once
@@ -676,6 +688,9 @@ else
   # environment, so it starts with an empty one: variables from the image, such as BASH_ENV,
   # would otherwise reach that bash.
   start_daemon busybox env -i $RUNCVM_GUEST/usr/sbin/dropbear -REF -j -k -p $SSHD_PORT -A $RUNCVM_GUEST/usr/lib/dropbear/libepka_file.so,/.runcvm/dropbear/epka.json -P /.runcvm/dropbear/dropbear.pid
+
+  # Where vsock exec is enabled, bridge the VM's vsock port to dropbear (see the module load above).
+  [ "$RUNCVM_VSOCK" = "1" ] && start_daemon $RUNCVM_GUEST/usr/bin/socat VSOCK-LISTEN:$SSHD_PORT,fork,reuseaddr TCP:127.0.0.1:$SSHD_PORT
 
   # Run init from the image
   # Pipe input/output from/to console device

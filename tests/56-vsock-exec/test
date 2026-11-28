@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""With RUNCVM_VSOCK=1, 'docker exec' reaches the Container/VM over a vsock device.
+
+RunCVM starts the vhost-device-vsock backend, gives the VM a vsock device, and connects
+'docker exec' to the VM's dropbear through it, rather than over the container network. The command
+must run and return its output, with and without --init. The Container/VM is on the default bridge
+network, so a successful exec here shows the vsock path works even though the network path also
+would; the networks where only vsock works are covered elsewhere.
+"""
+
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import framework as t  # noqa: E402
+
+BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 120
+
+
+def case(init):
+    mode = "--init" if init else "no --init"
+    name = t.unique("vsock-exec%s" % ("-init" if init else ""))
+    t.cleanup_container(name)
+    r = t.docker("run", "-d", "--name", name, *t.labels(), *t.vm_opts(),
+                 "--env=RUNCVM_VSOCK=1", *(["--init"] if init else []),
+                 "alpine", "sleep", "3600")
+    if r.returncode != 0:
+        return mode, None
+    # wait_for_exec itself runs 'docker exec', so reaching it proves the vsock exec path works.
+    if not t.wait_for_exec(name, BOOT_TIMEOUT):
+        return mode, None
+    try:
+        r = subprocess.run(["docker", "exec", name, "echo", "vsock-exec-ok"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=t.EXEC_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return mode, "timed out after %ds" % t.EXEC_TIMEOUT
+    out = r.stdout.decode("utf-8", "backslashreplace")
+    return mode, out if r.returncode == 0 else "exit status %d: %s" % (r.returncode, out)
+
+
+t.param("init", "no, yes")
+for mode, result in t.parallel(case, [False, True], remove=True):
+    if result is None:
+        t.check("%s: Container/VM boots and vsock 'docker exec' works" % mode, True, False)
+        continue
+    t.check("%s: vsock 'docker exec' output" % mode, "vsock-exec-ok\n", result)
+
+t.finish()

@@ -7,6 +7,13 @@ QEMU_VIRTIOFSD_SOCKET=/run/.virtiofs.sock
 QEMU_GUEST_AGENT=/run/.qemu-guest-agent
 QEMU_MONITOR_SOCKET=/run/.qemu-monitor-socket
 
+# vsock device backend (vhost-device-vsock): the vhost-user control socket QEMU connects to, and
+# the host-side socket on which the VM's vsock appears. 'docker exec' reaches the VM's dropbear
+# through the latter (see runcvm-ctr-exec and runcvm-ctr-vsock-connect).
+QEMU_VSOCK_CONTROL_SOCKET=/run/.vhost-vsock.sock
+RUNCVM_VSOCK_SOCKET=/run/.vsock.sock
+RUNCVM_VSOCK_CID=3
+
 SSHD_PORT=22222
 
 # Variables used only by RunCVM: removed from the workload's environment (by workload_env),
@@ -66,6 +73,7 @@ RUNCVM_ENV_VARS=(
   RUNCVM_VIRTIOFSD_POLL_US
   RUNCVM_VIRTIOFSD_SUBMOUNT_CACHE
   RUNCVM_VM_MOUNTPOINT
+  RUNCVM_VSOCK
 )
 
 clean_env() {
@@ -215,9 +223,11 @@ create_aliases() {
     rmdir
     s6-applyuidgid
     sh
+    socat
     sysctl
     touch
     tr
+    vhost-device-vsock
   )
 
   local cmd

@@ -1,0 +1,17 @@
+#!/.runcvm/guest/bin/bash
+
+# runcvm-ctr-vsock-connect joins the standard input and output to a port on which a service in the
+# VM listens, over the VM's vsock device, for 'dbclient -J' (see runcvm-ctr-exec).
+#
+# vhost-device-vsock presents the guest's vsock as a host unix socket (its --uds-path). A host
+# application reaches a guest port by connecting to that socket, sending "CONNECT <port>\n", and
+# reading a "OK <assigned port>\n" reply; the daemon then relays the stream. This script sends that
+# request, discards the reply line, and relays the rest.
+
+GUEST=${0%/scripts/*}
+UDS="$1"
+PORT="$2"
+
+{ printf 'CONNECT %s\n' "$PORT"; exec "$GUEST/bin/cat"; } \
+  | "$GUEST/usr/bin/socat" -t10 - "UNIX-CONNECT:$UDS" \
+  | { IFS= read -r _reply; exec "$GUEST/bin/cat"; }

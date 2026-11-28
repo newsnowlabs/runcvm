@@ -167,6 +167,16 @@ make install
 EOF
 
 # --- BUILD STAGE ---
+# Build vhost-device-vsock, the vhost-user vsock device backend (rust-vmm). It presents the VM's
+# vsock as a host unix socket, over which 'docker exec' reaches the VM independently of its network
+# (see runcvm-ctr-vsock-connect). It is a userspace daemon, so it needs no host vsock kernel module.
+FROM alpine-sdk as alpine-vhost-device-vsock
+ARG VHOST_DEVICE_VSOCK_VERSION=0.3.0
+RUN apk add --no-cache rust cargo && \
+    cargo install vhost-device-vsock --version "$VHOST_DEVICE_VSOCK_VERSION" --root /usr/local && \
+    strip /usr/local/bin/vhost-device-vsock
+
+# --- BUILD STAGE ---
 # Build patched mkinitfs/nlplug-findfs, which exits 250ms (upstream: 5s) after the last device
 # event, as RunCVM's virtiofs root is never a device it finds; drivers still loading are waited for.
 FROM alpine-sdk-kernel as alpine-mkinitfs
@@ -230,6 +240,7 @@ RUN apk update && \
         $UEFI_PKG \
         jq iproute2 netcat-openbsd blkid util-linux \
         s6 dnsmasq nftables \
+        socat libgcc \
         ncurses coreutils \
         patchelf
 
@@ -269,9 +280,12 @@ RUN ALPINE_ARCH=$(uname -m) && \
                               /tmp/dropbear-pkgs/$ALPINE_ARCH/dropbear-dbclient*.apk \
                               /tmp/dropbear-pkgs/$ALPINE_ARCH/dropbear-2*.apk
 
+# Install vhost-device-vsock, the vhost-user vsock device backend
+COPY --from=alpine-vhost-device-vsock /usr/local/bin/vhost-device-vsock /usr/bin/vhost-device-vsock
+
 # Patch the binaries and set up symlinks
 COPY build-utils/make-bundelf-bundle.sh /usr/local/bin/make-bundelf-bundle.sh
-ENV BUNDELF_BINARIES="busybox bash jq ip nc mke2fs blkid findmnt dnsmasq nft mount s6-applyuidgid qemu-system-x86_64 qemu-ga /usr/lib/qemu/virtiofsd tput coreutils getent dropbear dbclient dropbearkey"
+ENV BUNDELF_BINARIES="busybox bash jq ip nc socat mke2fs blkid findmnt dnsmasq nft mount s6-applyuidgid qemu-system-x86_64 qemu-ga vhost-device-vsock /usr/lib/qemu/virtiofsd tput coreutils getent dropbear dbclient dropbearkey"
 ENV BUNDELF_EXTRA_LIBS="/usr/libexec/coreutils /usr/lib/dropbear/libepka_file.so /usr/lib/qemu/*.so"
 ENV BUNDELF_CODE_PATH="/opt/runcvm"
 ENV BUNDELF_EXEC_PATH="/.runcvm/guest"
