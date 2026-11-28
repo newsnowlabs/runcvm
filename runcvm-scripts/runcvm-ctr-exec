@@ -89,4 +89,12 @@ if [ "$delay" -ne 0 ]; then
   busybox sleep 2
 fi
 
-exec $RUNCVM_GUEST/usr/bin/dbclient "${opts[@]}" -p $SSHD_PORT -y -y -i /.runcvm/dropbear/key root@$DOCKER_IF_IP "$command '$uidgid' '$(encode "$cwd")' '$args_enc' '$env_enc'"
+# Reach the VM's dropbear over vsock where it is enabled (RUNCVM_VSOCK=1), so that 'docker exec'
+# does not depend on the container network: runcvm-ctr-vsock-connect joins dbclient to the VM's
+# vsock port through the socket vhost-device-vsock presents. Otherwise connect to dropbear over the
+# container network, at the container's own address.
+if [ "$RUNCVM_VSOCK" = "1" ]; then
+  exec $RUNCVM_GUEST/usr/bin/dbclient "${opts[@]}" -J "$RUNCVM_GUEST/scripts/runcvm-ctr-vsock-connect $RUNCVM_VSOCK_SOCKET $SSHD_PORT" -y -y -i /.runcvm/dropbear/key root@vsock "$command '$uidgid' '$(encode "$cwd")' '$args_enc' '$env_enc'"
+else
+  exec $RUNCVM_GUEST/usr/bin/dbclient "${opts[@]}" -p $SSHD_PORT -y -y -i /.runcvm/dropbear/key root@$DOCKER_IF_IP "$command '$uidgid' '$(encode "$cwd")' '$args_enc' '$env_enc'"
+fi

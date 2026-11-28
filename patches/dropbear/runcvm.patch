@@ -184,3 +184,17 @@
  	pty_setowner(pw, chansess->tty);
  
  	/* Set up the rows/col counts */
+--- a/src/cli-main.c
++++ b/src/cli-main.c
+@@ -109,7 +109,10 @@
+ 	const char *cmd = user_data_cmd;
+ 	char *usershell;
+ 
+-	usershell = m_strdup(get_user_shell());
++	/* Run the proxy command with RunCVM's own shell (RUNCVM_SHELL), not the image's: whatever
++	 * shell the image has, if any, 'docker exec' over the vsock proxy (dbclient -J, used only by
++	 * RunCVM's vsock path) then works. */
++	usershell = m_strdup(RUNCVM_SHELL);
+ 	run_shell_command(cmd, ses.maxfd, usershell);
+ 	dropbear_exit("Failed to run '%s'\n", cmd);
+ }

@@ -1185,6 +1185,16 @@ By default SeaBIOS is used to boot the VM (on arm64, QEMU boots the kernel direc
 
 Enable use of [virtio vhost-net](https://www.redhat.com/en/blog/introduction-virtio-networking-and-vhost-net) (reliant on host `vhost_net` module and `/dev/vhost-net` device) to accelerate networking.
 
+### RUNCVM_VSOCK
+
+**`RUNCVM_VSOCK=1`**
+
+By default, `docker exec` reaches the Container/VM over the container's network. On some networks the container cannot reach the VM this way. Examples are a `macvlan` network, an `ipvlan` network, and a network where the VM takes its address from an external DHCP server.
+
+Set `RUNCVM_VSOCK=1` so that `docker exec` reaches the VM over a vsock device instead of the network. RunCVM then starts the [`vhost-device-vsock`](https://github.com/rust-vmm/vhost-device) backend and gives the VM a vsock device. `docker exec` connects to the VM's `dropbear` server through the vsock device.
+
+The default is off. The container's network then carries `docker exec`, as before.
+
 ### RUNCVM_IPV6
 
 **`RUNCVM_IPV6=<0|1>`**

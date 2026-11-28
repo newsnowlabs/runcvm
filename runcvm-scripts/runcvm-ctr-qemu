@@ -1713,6 +1713,22 @@ else
   APPEND+=(quiet)
 fi
 
+# When vsock exec is enabled (RUNCVM_VSOCK=1), start the vsock device backend (vhost-device-vsock)
+# and give the VM a vhost-user vsock device. QEMU connects to QEMU_VSOCK_CONTROL_SOCKET as a
+# vhost-user client; the VM's vsock then appears on the host as RUNCVM_VSOCK_SOCKET, which
+# 'docker exec' connects to (see runcvm-ctr-exec). The daemon must be listening before QEMU
+# connects, so its socket is waited for below, as virtiofsd's is. vhost-user needs the shared memory
+# backend (MEM_OBJECT's share=on, above). Otherwise VSOCK is empty and 'docker exec' uses the
+# container network.
+VSOCK=()
+if [ "$RUNCVM_VSOCK" = "1" ]; then
+  vhost-device-vsock --guest-cid "$RUNCVM_VSOCK_CID" --socket "$QEMU_VSOCK_CONTROL_SOCKET" --uds-path "$RUNCVM_VSOCK_SOCKET" &>/run/.vhost-vsock.log &
+  VSOCK=(
+    -chardev socket,id=vsock0,path=$QEMU_VSOCK_CONTROL_SOCKET
+    -device vhost-user-vsock-pci,chardev=vsock0
+  )
+fi
+
 ARGS=(
   -no-user-config
   -nodefaults
@@ -1744,6 +1760,9 @@ ARGS=(
 
   # Configure host/container tap device with PXE roms disabled
   "${IFACES[@]}"
+
+  # vsock device, backed by vhost-device-vsock (started above)
+  "${VSOCK[@]}"
   "${DISKS[@]}"
 
   # Configure console
@@ -1782,6 +1801,16 @@ for ((i = 0; i < 300; i++)); do
   busybox sleep 0.1
 done
 [ -S "$QEMU_VIRTIOFSD_SOCKET" ] || error "RunCVM: Error: virtiofsd socket $QEMU_VIRTIOFSD_SOCKET not created within 30s (see /run/.virtiofsd.log)"
+
+# Where vsock exec is enabled, vhost-device-vsock is started in the background above, and QEMU fails
+# at once if its vhost-user socket does not yet exist: wait up to 30s for it.
+if [ "$RUNCVM_VSOCK" = "1" ]; then
+  for ((i = 0; i < 300; i++)); do
+    [ -S "$QEMU_VSOCK_CONTROL_SOCKET" ] && break
+    busybox sleep 0.1
+  done
+  [ -S "$QEMU_VSOCK_CONTROL_SOCKET" ] || error "RunCVM: Error: vhost-device-vsock socket $QEMU_VSOCK_CONTROL_SOCKET not created within 30s (see /run/.vhost-vsock.log)"
+fi
 
 if [[ "$RUNCVM_BREAK" =~ preqemu ]]; then echo "Preparing to run: '$CMD' ${ARGS[@]@Q}"; bash; fi
 
