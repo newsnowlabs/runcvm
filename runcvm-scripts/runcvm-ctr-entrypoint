@@ -165,6 +165,32 @@ do
     DOCKER_NET=$(ip_prefix_to_network "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX")/"$DOCKER_IF_IP_NETPREFIX"
   fi
 
+  # Identify the interface's driver, so that a macvlan interface gets the treatment a VM behind a
+  # bridge needs, and an ipvlan interface (which the kernel refuses to enslave to a bridge) is
+  # rejected with a clear message. info_kind is "veth" on Docker's default bridge and user-defined
+  # bridge networks, and empty for a device with no rtnetlink link-info (e.g. a physical NIC); only
+  # "macvlan" and "ipvlan" need special handling, so every other value takes the default path.
+  read -r DOCKER_IF_DRIVER DOCKER_IF_DRIVER_MODE < \
+    <(ip -d -json link show "$if" | jq -r '(.[0].linkinfo // {}) | [.info_kind // "", .info_data.mode // ""] | @tsv') || true
+
+  if [ "$DOCKER_IF_DRIVER" = "ipvlan" ]; then
+    echo "RunCVM: Error: interface '$if' is an ipvlan device (mode ${DOCKER_IF_DRIVER_MODE:-l2}): the kernel does not allow an ipvlan device as a bridge port, so RunCVM cannot bridge it to the VM. ipvlan needs ports-only mode, which is planned for a later release; use a macvlan or bridge network instead." >&2
+    exit 1
+  fi
+
+  # The MAC the VM's NIC uses. On a macvlan network (except passthru mode, which already hands the
+  # VM the parent through a single macvlan), the VM takes the macvlan interface's own MAC, so that
+  # it is a full host on the LAN's layer-2 segment; the container's bridge then carries a separate
+  # locally administered MAC ($BR_MAC). On every other network the VM gets a locally administered
+  # 52:54:00 MAC derived from Docker's, and the bridge keeps the kernel's default MAC.
+  VM_NIC_MAC=$(busybox sed -r 's/^..:..:../52:54:00/' <<<"$DOCKER_IF_MAC")
+  MACVLAN_BRIDGE=0
+  if [ "$DOCKER_IF_DRIVER" = "macvlan" ] && [ "$DOCKER_IF_DRIVER_MODE" != "passthru" ]; then
+    MACVLAN_BRIDGE=1
+    BR_MAC="$VM_NIC_MAC"
+    VM_NIC_MAC="$DOCKER_IF_MAC"
+  fi
+
   # Capture a global IPv6 address for this interface, if any. Absence of a
   # devices6/<if> file for an interface is what signals "no IPv6 on this
   # interface" downstream. Unlike IPv4, no container-side IPv6 address or
@@ -178,13 +204,13 @@ do
 
   # Save container network parameters
   if [ "$if" = "$DOCKER_GW_IF" ]; then
-    printf "%s %s %s %s %s %s\n" \
-      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "$DOCKER_GW_IF_IP" \
+    printf "%s %s %s %s %s %s %s\n" \
+      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "$DOCKER_GW_IF_IP" "$VM_NIC_MAC" \
       >/.runcvm/network/devices/$if
     ln -s "$if" /.runcvm/network/devices/default
   else
-    printf "%s %s %s %s %s %s\n" \
-      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "-" \
+    printf "%s %s %s %s %s %s %s\n" \
+      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "-" "$VM_NIC_MAC" \
       >/.runcvm/network/devices/$if
   fi
 
@@ -221,6 +247,17 @@ do
   # Restore network route via this bridge
   ip route add "$DOCKER_NET" dev "$QEMU_BRIDGE"
 
+  # On a macvlan network the VM carries the macvlan interface's own MAC, which is also the MAC of
+  # that interface now enslaved to this bridge. Give the bridge a separate MAC of its own, and drop
+  # the enslaved interface's local forwarding-database entry (the untagged entry and the vlan 1
+  # entry, which the one delete removes together), so that the bridge does not claim that MAC for
+  # the container, and the VM's own frames to the LAN leave through the macvlan rather than being
+  # delivered back up to the container.
+  if [ "$MACVLAN_BRIDGE" = "1" ]; then
+    ip link set dev "$QEMU_BRIDGE" address "$BR_MAC"
+    bridge fdb del "$DOCKER_IF_MAC" dev "$if" master || true
+  fi
+
   # If this interface is the default gateway interface, perform additional special steps.
   if [ "$if" = "$DOCKER_GW_IF" ]; then
 
@@ -231,9 +268,16 @@ do
     # Restore default gateway route via this bridge.
     ip route add default via "$DOCKER_GW_IF_IP" dev "$QEMU_BRIDGE"
 
-    # The interface's MAC address and IPv4 address, for the firewall rules below.
+    # The MAC the firewall rules divert frames to, and the IPv4 address, for the rules below. The
+    # diversion rewrites a frame's destination MAC to one the bridge delivers up to the container:
+    # the bridge's own MAC on a macvlan network (where the enslaved interface's MAC now belongs to
+    # the VM), or the container interface's MAC on every other network.
     QEMU_BRIDGE_IF="$if"
-    QEMU_BRIDGE_IF_MAC="$DOCKER_IF_MAC"
+    if [ "$MACVLAN_BRIDGE" = "1" ]; then
+      QEMU_BRIDGE_IF_MAC="$BR_MAC"
+    else
+      QEMU_BRIDGE_IF_MAC="$DOCKER_IF_MAC"
+    fi
     QEMU_BRIDGE_IF_IP="$DOCKER_IF_IP"
   fi
 

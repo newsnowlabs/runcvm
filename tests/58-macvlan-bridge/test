@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""A RunCVM Container/VM on a Docker macvlan network is a full host on the LAN.
+
+The test builds a LAN from a veth pair: one end is the macvlan parent in the
+host, the other end is a peer in a network namespace, at the network's gateway
+address. A Container/VM on a macvlan network created over that parent then:
+
+- boots and answers 'docker exec', which reaches it over the container network
+  (macvlan bridge mode needs no vsock: the firewall diversion targets the
+  bridge's own MAC, so the reply reaches the container);
+- reaches the LAN peer, and the LAN peer reaches it (unicast, which needs ARP,
+  i.e. broadcast, to resolve the peer's and the VM's own MAC);
+- reaches an IPv4 multicast group on the segment and gets a reply;
+- reaches, and is reached by, a plain runc container on the same macvlan
+  network (two macvlan siblings on one parent);
+- still answers 'docker exec' after 'docker restart' (the bridge's forwarding
+  table keeps the enslaved interface's MAC cleared).
+
+The LAN is a veth pair and a network namespace, so the test needs root and the
+macvlan driver on the host. Where it cannot build the LAN, it is skipped.
+"""
+
+import atexit
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import framework as t  # noqa: E402
+
+BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 120
+
+SUBNET = "10.123.45.0/24"
+GW_IP = "10.123.45.1"      # the LAN peer, in the namespace; also the network's gateway
+VM_IP = "10.123.45.50"
+RUNC_IP = "10.123.45.60"
+MCAST = "224.0.0.1"        # the all-hosts group; a host on the segment replies to an echo to it
+
+# Short, unique names: a network interface name is at most 15 characters.
+SID = os.urandom(4).hex()          # 8 hex characters
+PARENT = "mvp" + SID               # the macvlan parent, in the host
+PEER = "mvl" + SID                 # the veth peer, moved into the namespace
+NS = "mvn" + SID                   # the network namespace holding the peer
+
+
+def host(*args, check=False, timeout=30):
+    """Run a host command (the LAN set-up and the peer's pings), capturing its output."""
+    r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+    r.stdout = r.stdout.decode("utf-8", "backslashreplace")
+    if check and r.returncode != 0:
+        raise RuntimeError("%s -> %d: %s" % (" ".join(args), r.returncode, r.stdout))
+    return r
+
+
+def teardown_lan():
+    host("ip", "netns", "del", NS)
+    host("ip", "link", "del", PARENT)
+
+
+def exec_ok(container, *cmd):
+    """'docker exec CONTAINER CMD', returning (ok, output)."""
+    r = subprocess.run(["docker", "exec", container, *cmd],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=t.EXEC_TIMEOUT)
+    return r.returncode == 0, r.stdout.decode("utf-8", "backslashreplace")
+
+
+if os.geteuid() != 0:
+    t.skip("building the LAN (veth pair and network namespace) needs root")
+
+# Build the LAN. Any failure here means the host cannot support the test (no macvlan driver, no
+# permission in this environment), so skip rather than fail.
+try:
+    host("ip", "link", "add", PARENT, "type", "veth", "peer", "name", PEER, check=True)
+    atexit.register(teardown_lan)
+    host("ip", "netns", "add", NS, check=True)
+    host("ip", "link", "set", PEER, "netns", NS, check=True)
+    host("ip", "-n", NS, "addr", "add", GW_IP + "/24", "dev", PEER, check=True)
+    host("ip", "-n", NS, "link", "set", PEER, "up", check=True)
+    host("ip", "-n", NS, "link", "set", "lo", "up", check=True)
+    host("ip", "link", "set", PARENT, "up", check=True)
+except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+    t.skip("cannot build the LAN: %s" % e)
+
+# Confirm the host supports a macvlan on the parent, before involving Docker.
+probe = host("ip", "link", "add", "mvprobe" + SID, "link", PARENT, "type", "macvlan", "mode", "bridge")
+if probe.returncode != 0:
+    t.skip("the host does not support macvlan: %s" % probe.stdout)
+host("ip", "link", "del", "mvprobe" + SID)
+
+network = t.unique("macvlan")
+r = t.docker("network", "create", "-d", "macvlan", "--subnet", SUBNET, "--gateway", GW_IP,
+             "-o", "parent=" + PARENT, *t.labels(), network)
+if r.returncode != 0:
+    t.skip("cannot create the macvlan network: %s" % r.stdout)
+t.cleanup_network(network)
+
+# The Container/VM, and a plain runc container as a second host on the same macvlan network.
+vm = t.unique("macvlan-vm")
+t.cleanup_container(vm)
+peer = t.unique("macvlan-peer")
+t.cleanup_container(peer)
+
+r = t.docker("run", "-d", "--name", vm, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
+             "--network", network, "--ip", VM_IP, "alpine", "sleep", "3600")
+if not t.check("Container/VM starts on the macvlan network", 0, r.returncode):
+    t.log(r.stdout)
+    t.finish()
+
+r = t.docker("run", "-d", "--name", peer, *t.labels(),
+             "--network", network, "--ip", RUNC_IP, "alpine", "sleep", "3600")
+t.check("a plain container starts on the macvlan network", 0, r.returncode)
+
+# 'docker exec' (which wait_for_exec itself runs) reaches the Container/VM over macvlan bridge mode.
+if not t.check("Container/VM boots and 'docker exec' works", True, t.wait_for_exec(vm, BOOT_TIMEOUT)):
+    t.finish()
+
+ok, out = exec_ok(vm, "echo", "macvlan-exec-ok")
+t.check("'docker exec' output", "macvlan-exec-ok\n", out if ok else "exec failed: " + out)
+
+# The Container/VM reaches the LAN peer, and the LAN peer reaches the Container/VM (unicast, which
+# needs ARP to resolve each MAC on the segment).
+ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", GW_IP)
+t.check("Container/VM -> LAN peer ping", True, ok)
+
+r = host("ip", "netns", "exec", NS, "ping", "-c", "2", "-w", "6", VM_IP, timeout=10)
+t.check("LAN peer -> Container/VM ping", 0, r.returncode)
+
+# The Container/VM reaches a multicast group on the segment (the peer replies).
+ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", MCAST)
+t.check("Container/VM -> multicast reply received", True, "bytes from" in out)
+
+# The Container/VM and the plain container reach each other (two macvlan siblings on one parent).
+if t.wait_for_exec(peer, BOOT_TIMEOUT):
+    ok, out = exec_ok(peer, "ping", "-c", "2", "-w", "4", VM_IP)
+    t.check("plain container -> Container/VM ping", True, ok)
+    ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", RUNC_IP)
+    t.check("Container/VM -> plain container ping", True, ok)
+else:
+    t.check("plain container is reachable for the sibling checks", True, False)
+
+# After a restart, 'docker exec' still works: the bridge's forwarding table keeps the enslaved
+# interface's MAC cleared, so the diversion still delivers the reply to the container.
+r = t.docker("restart", vm, timeout=BOOT_TIMEOUT)
+t.check("Container/VM restarts", 0, r.returncode)
+if t.check("Container/VM answers 'docker exec' after restart", True, t.wait_for_exec(vm, BOOT_TIMEOUT)):
+    ok, out = exec_ok(vm, "echo", "macvlan-exec-ok")
+    t.check("'docker exec' output after restart", "macvlan-exec-ok\n", out if ok else "exec failed: " + out)
+
+t.finish()

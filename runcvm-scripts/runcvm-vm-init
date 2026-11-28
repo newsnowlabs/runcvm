@@ -352,8 +352,8 @@ do
 
   load_network "$if"
 
-  # Locate the actual network device by its MAC address.
-  mac=$(busybox sed -r 's/^..:..:../52:54:00/' <<<$DOCKER_IF_MAC)
+  # Locate the actual network device by the MAC the entrypoint gave the VM NIC and QEMU set on it.
+  mac="$DOCKER_IF_VM_MAC"
   device=$(ip -json link show | jq -r --arg mac "$mac" '.[] | select(.address == $mac) | .ifname')
 
   ip link set $device name $DOCKER_IF-tmp
