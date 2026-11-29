@@ -40,12 +40,14 @@ the runtime or the scripts.
   a system call list in `runcvm-scripts/seccomp/`, also run
   `sudo build-utils/make-seccomp-profile.sh` to rebuild `/opt/runcvm/scripts/seccomp/profile.json`
   and `engine-plus.json` from the copied lists.
-- RunCVM is designed for hosts with KVM (`/dev/kvm`). Without it, a Container/VM launched with
-  `--env=RUNCVM_QEMU_ACCEL=tcg` runs under QEMU's software emulation (TCG): much slower, but it
-  exercises RunCVM itself, so it suits sandboxes and CI hosts without nested virtualisation.
-  The integration tests need a Docker daemon with the `runcvm` runtime registered. Check what
-  the current environment has before choosing what to test, and say plainly in any report what
-  could not be tested there (e.g. "not tested on KVM", "not tested with Podman").
+- RunCVM needs KVM (`/dev/kvm`). CI (`.github/workflows/ci.yml` and `arm64-metal.yml`) runs
+  the tests in real Container/VMs under KVM: GitHub's x86-64 runners provide nested KVM, and
+  arm64 runs on a metal host. Only as a last resort, in an environment without KVM (e.g. a cloud
+  coding environment), run the tests with `tests/run --accel tcg`, under QEMU's software
+  emulation: each Container/VM takes tens of seconds to start, and tests that require `kvm` are
+  skipped. The integration tests need a Docker daemon with the `runcvm` runtime registered.
+  Check what the current environment has before choosing what to test, and say plainly in any
+  report what could not be tested there (e.g. "not tested on KVM", "not tested with Podman").
 
 ## Integration tests
 
@@ -73,12 +75,6 @@ the runtime or the scripts.
   `tests/engines/podman/install-static` installs the static Podman builds pinned in
   `tests/engines/podman/static-versions` beside the host's Podman, each with its own
   configuration and storage, and run by `/usr/local/sbin/podman-<version>`.
-- `tests/run --accel tcg` runs real RunCVM Container/VMs under software emulation where KVM is
-  unavailable; tests requiring `kvm` are skipped. Expect each VM to take tens of seconds to
-  start, and allow for that in any wait.
-- Checks that launch a Container/VM explicitly under TCG (`RUNCVM_QEMU_ACCEL=tcg`) are slow
-  on a KVM host, so they run there only with `tests/run --tcg-cases`. Tests guard them with the
-  framework helper `tcg_cases` (`TCG_CASES` in Python), and record them as skipped otherwise.
 - After changing `tests/run`, `tests/framework.sh` or `tests/framework.py`, run
   `tests/selftest/run-selftest` (no Docker needed), and with `--docker` where a Docker daemon
   is available.
@@ -257,8 +253,7 @@ its exit status alongside the status expected, e.g.
 `echo "=== second run exit status: $? (expect 1)"`, so that the output makes sense when pasted
 back. Don't use `set -e`: chain with `&&` each step that is meaningless or unsafe after an
 earlier one fails (e.g. a test run after its setup), and leave independent steps unchained, so
-they run regardless. Where steps differ between KVM and TCG hosts, set the difference in a
-variable on the block's first line.
+they run regardless.
 
 A pull request may be raised while its tests are still running. Its description then says which
 results are pending; as they come in, record them there, and push any fixes they call for to
