@@ -42,8 +42,9 @@ skipped. These cases need Docker
 earlier releases; with an earlier release, or another engine, they are
 skipped.
 
-The LAN is a veth pair and a network namespace, so the test needs root and the
-macvlan driver on the host. Where it cannot build the LAN, it is skipped.
+The LAN is a veth pair and a network namespace, so the test needs root, or
+passwordless sudo, and the macvlan driver on the host. Where it cannot build
+the LAN, it is skipped.
 """
 
 import atexit
@@ -77,9 +78,20 @@ PARENT2 = "mvq" + SID              # the second macvlan parent, in the host: one
 PARENT2_PEER = "mvr" + SID         # its other end, also in the host, with no address
 
 
+# The LAN set-up and the LAN peer's pings need root: as root, the test runs them directly; otherwise
+# through passwordless sudo, where the host has it (as CI hosts do).
+if os.geteuid() == 0:
+    SUDO = []
+elif subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=10).returncode == 0:
+    SUDO = ["sudo", "-n"]
+else:
+    SUDO = None
+
+
 def host(*args, check=False, timeout=30):
-    """Run a host command (the LAN set-up and the peer's pings), capturing its output."""
-    r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+    """Run a host command (the LAN set-up and the peer's pings) as root, capturing its output."""
+    r = subprocess.run(SUDO + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     r.stdout = r.stdout.decode("utf-8", "backslashreplace")
     if check and r.returncode != 0:
         raise RuntimeError("%s -> %d: %s" % (" ".join(args), r.returncode, r.stdout))
@@ -108,8 +120,8 @@ def exec_ok(container, *cmd):
     return r.returncode == 0, r.stdout.decode("utf-8", "backslashreplace")
 
 
-if os.geteuid() != 0:
-    t.skip("building the LAN (veth pair and network namespace) needs root")
+if SUDO is None:
+    t.skip("building the LAN (veth pair and network namespace) needs root, or passwordless sudo")
 
 # The LAN peer pings from the host's own tools, in its network namespace.
 if shutil.which("ping") is None:
