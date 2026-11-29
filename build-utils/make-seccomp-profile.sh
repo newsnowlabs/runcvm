@@ -11,15 +11,18 @@
 # create namespaces, and clone3, whose flags a filter cannot inspect, fails with ENOSYS, so that
 # its callers use clone.
 #
-# Also writes <package>/scripts/seccomp/engine-plus.json, which runcvm-runtime applies to the
-# engine's profile under RUNCVM_SECCOMP=engine-plus: {"deny": [...], "rules": [...]}, the system
-# calls listed in <package>/scripts/seccomp/engine-plus-deny, and the two clone rules above.
+# Also writes <package>/scripts/seccomp/engine-plus.json. runcvm-runtime applies it to the
+# engine's profile under RUNCVM_SECCOMP=engine-plus, or with RUNCVM_SECCOMP unset. Its form is {"deny": [...], "rules": [...]}:
+# the system calls listed in <package>/scripts/seccomp/engine-plus-deny, and the two clone rules
+# above.
 #
-# Fails, writing nothing, if this architecture has no list, if a list is empty, if the package's
-# virtiofsd is not the version whose own allowlist scripts/seccomp/virtiofsd holds (virtiofsd's
-# system calls are those its own filter allows, and another version may need calls the list
-# lacks), or if engine-plus-deny names a call in any architecture's list or virtiofsd's: a call
-# RunCVM's processes make.
+# Fails, and writes nothing, in each of these cases:
+# - this architecture has no list, or a list is empty;
+# - the package's virtiofsd is not the version whose allowlist scripts/seccomp/virtiofsd holds.
+#   virtiofsd makes only the calls that its own filter allows. Another version can need calls
+#   that the list does not have;
+# - engine-plus-deny names a call in any architecture's list or in virtiofsd's list. Those are
+#   calls that RunCVM's processes make.
 #
 # The image build runs this. On a host, run it after changing a list in /opt/runcvm/scripts/seccomp.
 

@@ -28,29 +28,34 @@ disk and --security-opt seccomp=unconfined or --privileged. For each:
   read through a short-lived container with the host's process namespace, as
   they are readable only by root.
 
-- With RUNCVM_SECCOMP=minimal, the profile in the container's bundle is
-  RunCVM's own: it denies every other system call with EPERM, and allows
-  exactly the calls listed for the host's architecture
-  (runcvm-scripts/seccomp/<arch>, with runcvm-scripts/seccomp/virtiofsd;
-  scripts/seccomp/ in the package), with io_uring's only where allowed
-  (above), except that clone is allowed only without the flags that create
-  namespaces, and clone3 fails with ENOSYS. With RUNCVM_SECCOMP=engine, it is
-  the engine's default profile with RunCVM's further calls in a final allow
-  rule of their own, and in no rule that denies them: the engine's own
-  profile for the same options, read from a standard (runc) container's
-  bundle, with those calls taken out of its denying rules and nothing else
-  changed. By default, and with RUNCVM_SECCOMP=engine-plus, it is the same,
-  except that the calls listed in runcvm-scripts/seccomp/engine-plus-deny are
-  also taken out of every rule allowing them, clone and clone3 out of every
-  rule, rules left empty dropped, and minimal's two clone rules added before
-  RunCVM's own: computed here from the engine's own profile and the list, and
-  compared with the bundle's. The engine's own profile allows at least one
-  listed call, so that the comparison shows the narrowing. Where unconfined,
-  the bundle has no profile. Each bundle is read, as root, through a
-  short-lived container with the host's process namespace.
+- The profile in the container's bundle is the one that RUNCVM_SECCOMP
+  chooses:
+  - minimal: RunCVM's own profile. It denies every other system call with
+    EPERM. It allows exactly the calls listed for the host's architecture, in
+    runcvm-scripts/seccomp/<arch> and runcvm-scripts/seccomp/virtiofsd
+    (scripts/seccomp/ in the package). It allows io_uring's calls only where
+    the item above allows them. clone is allowed only without the flags that
+    create namespaces, and clone3 fails with ENOSYS.
+  - engine: the engine's default profile, with RunCVM's further calls in a
+    final allow rule of their own, and in no rule that denies them. The test
+    reads the engine's own profile for the same options from a standard
+    (runc) container's bundle. It takes RunCVM's calls out of the denying
+    rules, changes nothing else, and compares the result with the bundle's.
+  - engine-plus, or RUNCVM_SECCOMP unset: as for engine, with these changes:
+    - the calls listed in runcvm-scripts/seccomp/engine-plus-deny are taken
+      out of every rule that allows them;
+    - clone and clone3 are taken out of every rule;
+    - rules left empty are dropped;
+    - minimal's two clone rules are added before RunCVM's own rule.
+    The test makes this profile from the engine's own profile and the list,
+    and compares it with the bundle's. The engine's own profile allows at
+    least one listed call, so the comparison shows the narrowing.
+  - unconfined: the bundle has no profile.
+  Each bundle is read as root, through a short-lived container with the
+  host's process namespace.
 
-The denylist names none of the calls listed for any architecture, nor
-virtiofsd's: calls RunCVM's processes make.
+The denylist names no call in any architecture's list or in virtiofsd's list.
+Those are calls that RunCVM's processes make.
 
 A Container/VM with an invalid RUNCVM_SECCOMP value fails to start, with an
 error naming the variable.
