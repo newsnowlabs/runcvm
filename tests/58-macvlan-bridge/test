@@ -23,6 +23,17 @@ address. A Container/VM on a macvlan network created over that parent then:
   the enslaved interface's MAC cleared. The restart gives the VM an empty ARP
   cache, so it holds no MAC for the gateway from before.
 
+A Container/VM on a dual-stack macvlan network (on a second parent, whose LAN
+peer holds the IPv4 and IPv6 gateway addresses) has its own IPv6 link-local
+address (one that passed duplicate address detection), and reaches, and is
+reached by, the LAN peer and a plain container, over IPv6; a plain container
+by name. Where dockerd cannot create the network, these checks are skipped.
+
+A Container/VM on a macvlan network created with no gateway (on a third
+parent) starts, answers 'docker exec', has no default route, has RunCVM's
+route to its DNS address in its 'local' table, and reaches, and is reached by,
+a plain container, by name.
+
 Then, with still no host at the gateway address, Container/VMs on the macvlan
 network and a second network, in three combinations: a user-defined bridge
 network holding the default route; a user-defined bridge network with the
@@ -68,6 +79,12 @@ MCAST = "224.0.0.1"        # the all-hosts group; a host on the segment replies 
 SUBNET2 = "10.123.46.0/24" # the second macvlan network's; nothing on its LAN answers its gateway
 GW_IP2 = "10.123.46.1"
 DNS_IP = "169.254.53.53"   # RunCVM's DNS address (RUNCVM_DNS_IP's default)
+SUBNET6_V4 = "10.123.48.0/24"     # the dual-stack macvlan network's subnets and gateways, which
+GW6_V4 = "10.123.48.1"            # the LAN peer holds
+SUBNET6 = "fd00:123:48::/64"
+GW6 = "fd00:123:48::1"
+VM6_IP = "fd00:123:48::50"
+SUBNET_NOGW = "10.123.49.0/24"    # the macvlan network with no gateway
 
 # Short, unique names: a network interface name is at most 15 characters.
 SID = os.urandom(4).hex()          # 8 hex characters
@@ -76,6 +93,10 @@ PEER = "mvl" + SID                 # the veth peer, moved into the namespace
 NS = "mvn" + SID                   # the network namespace holding the peer
 PARENT2 = "mvq" + SID              # the second macvlan parent, in the host: one end of a veth pair
 PARENT2_PEER = "mvr" + SID         # its other end, also in the host, with no address
+PARENT6 = "mvs" + SID              # the dual-stack macvlan parent, in the host
+PEER6 = "mvt" + SID                # its other end, moved into the namespace
+PARENT_NOGW = "mvu" + SID          # the parent of the macvlan network with no gateway
+PARENT_NOGW_PEER = "mvv" + SID     # its other end, in the host, with no address
 
 
 # The LAN set-up and the LAN peer's pings need root: as root, the test runs them directly; otherwise
@@ -102,6 +123,8 @@ def teardown_lan():
     host("ip", "netns", "del", NS)
     host("ip", "link", "del", PARENT)
     host("ip", "link", "del", PARENT2)
+    host("ip", "link", "del", PARENT6)
+    host("ip", "link", "del", PARENT_NOGW)
 
 
 def docker_at_least(major, minor):
@@ -224,6 +247,91 @@ if t.check("Container/VM answers 'docker exec' after restart, with no host at th
     ok, out = exec_ok(vm, "ping", "-c", "1", "-w", "4", peer)
     t.check("Container/VM resolves the plain container's name, with no host at the gateway address",
             True, "(%s)" % RUNC_IP in out)
+
+# IPv6: a Container/VM on a dual-stack macvlan network, on a second parent whose other end is in the
+# namespace, where the LAN peer holds both gateway addresses.
+def ipv6_lan():
+    """Build the dual-stack LAN and network; return the network's name, or a reason to skip."""
+    try:
+        host("ip", "link", "add", PARENT6, "type", "veth", "peer", "name", PEER6, check=True)
+        host("ip", "link", "set", PEER6, "netns", NS, check=True)
+        host("ip", "-n", NS, "addr", "add", GW6_V4 + "/24", "dev", PEER6, check=True)
+        host("ip", "-n", NS, "addr", "add", GW6 + "/64", "dev", PEER6, "nodad", check=True)
+        host("ip", "-n", NS, "link", "set", PEER6, "up", check=True)
+        host("ip", "link", "set", PARENT6, "up", check=True)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return None, "cannot build the IPv6 LAN: %s" % e
+    net = t.unique("macvlan6")
+    r = t.docker("network", "create", "-d", "macvlan", "--ipv6", "--subnet", SUBNET6_V4, "--gateway", GW6_V4,
+                 "--subnet", SUBNET6, "--gateway", GW6, "-o", "parent=" + PARENT6, *t.labels(), net)
+    if r.returncode != 0:
+        return None, "dockerd cannot create a dual-stack macvlan network: %s" % r.stdout.strip()
+    t.cleanup_network(net)
+    return net, None
+
+
+network6, reason = ipv6_lan()
+if network6 is None:
+    t.skip_check("IPv6 on a dual-stack macvlan network", reason)
+else:
+    vm6 = t.unique("macvlan6-vm")
+    t.cleanup_container(vm6)
+    peer6 = t.unique("macvlan6-peer")
+    t.cleanup_container(peer6)
+    r = t.docker("run", "-d", "--name", peer6, *t.labels(), "--network", network6, "alpine", "sleep", "3600")
+    t.check("IPv6: a plain container starts on the dual-stack macvlan network", 0, r.returncode)
+    r = t.docker("run", "-d", "--name", vm6, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
+                 "--network", network6, "--ip6", VM6_IP, "alpine", "sleep", "3600")
+    if t.check("IPv6: Container/VM starts on the dual-stack macvlan network", 0, r.returncode) and \
+            t.check("IPv6: Container/VM boots and 'docker exec' works", True, t.wait_for_exec(vm6, BOOT_TIMEOUT)):
+        ok, out = exec_ok(vm6, "ip", "-6", "addr", "show", "dev", "eth0")
+        link_local = [line for line in out.splitlines() if "inet6 fe80:" in line]
+        t.check("IPv6: Container/VM has a link-local address", True, len(link_local) == 1)
+        t.check("IPv6: its link-local address passed duplicate address detection", False,
+                any("dadfailed" in line or "tentative" in line for line in link_local))
+        ok, out = exec_ok(vm6, "ping", "-c", "2", "-w", "4", GW6)
+        t.check("IPv6: Container/VM -> LAN peer ping", True, ok)
+        r = host("ip", "netns", "exec", NS, "ping", "-c", "2", "-w", "6", VM6_IP, timeout=10)
+        t.check("IPv6: LAN peer -> Container/VM ping", 0, r.returncode)
+        if t.wait_for_exec(peer6, BOOT_TIMEOUT):
+            ok, out = exec_ok(vm6, "ping", "-6", "-c", "1", "-w", "4", peer6)
+            t.check("IPv6: Container/VM -> plain container, by name", True, ok)
+            ok, out = exec_ok(peer6, "ping", "-6", "-c", "1", "-w", "4", vm6)
+            t.check("IPv6: plain container -> Container/VM, by name", True, ok)
+        else:
+            t.check("IPv6: plain container is reachable for the sibling checks", True, False)
+
+# No gateway: a Container/VM on a macvlan network created with no gateway, so with no default route.
+host("ip", "link", "add", PARENT_NOGW, "type", "veth", "peer", "name", PARENT_NOGW_PEER, check=True)
+host("ip", "link", "set", PARENT_NOGW, "up", check=True)
+host("ip", "link", "set", PARENT_NOGW_PEER, "up", check=True)
+network_nogw = t.unique("macvlan-nogw")
+r = t.docker("network", "create", "-d", "macvlan", "--subnet", SUBNET_NOGW, "-o", "parent=" + PARENT_NOGW,
+             *t.labels(), network_nogw)
+t.cleanup_network(network_nogw)
+t.check("no gateway: a macvlan network with no gateway is created", 0, r.returncode)
+vm_nogw = t.unique("macvlan-nogw-vm")
+t.cleanup_container(vm_nogw)
+peer_nogw = t.unique("macvlan-nogw-peer")
+t.cleanup_container(peer_nogw)
+r = t.docker("run", "-d", "--name", peer_nogw, *t.labels(), "--network", network_nogw, "alpine", "sleep", "3600")
+t.check("no gateway: a plain container starts", 0, r.returncode)
+r = t.docker("run", "-d", "--name", vm_nogw, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
+             "--network", network_nogw, "alpine", "sleep", "3600")
+if t.check("no gateway: Container/VM starts", 0, r.returncode) and \
+        t.check("no gateway: Container/VM boots and 'docker exec' works", True, t.wait_for_exec(vm_nogw, BOOT_TIMEOUT)):
+    ok, out = exec_ok(vm_nogw, "sh", "-c", "ip route; echo ---; ip route show table local")
+    main, _, local = out.partition("---\n")
+    t.check("no gateway: Container/VM has no default route", False, "default" in main)
+    t.check("no gateway: RunCVM's DNS route in the 'local' table", True,
+            any(line.split()[:2] == [DNS_IP, "dev"] for line in local.splitlines()))
+    if t.wait_for_exec(peer_nogw, BOOT_TIMEOUT):
+        ok, out = exec_ok(vm_nogw, "ping", "-c", "1", "-w", "4", peer_nogw)
+        t.check("no gateway: Container/VM -> plain container, by name", True, ok)
+        ok, out = exec_ok(peer_nogw, "ping", "-c", "1", "-w", "4", vm_nogw)
+        t.check("no gateway: plain container -> Container/VM, by name", True, ok)
+    else:
+        t.check("no gateway: plain container is reachable for the sibling checks", True, False)
 
 # Several networks: the macvlan network (still with no host at its gateway address) and a second
 # network, in three combinations, each Container/VM with a plain container on each network as a peer.

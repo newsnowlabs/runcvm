@@ -556,7 +556,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [+] `--hostname` (or `-h`) is supported
       - [-] `docker network connect` and `docker network disconnect` on a running container are not supported
       - [-] `--network=host` and `--network=container:name|id` are not supported (`--network=host` is rejected when the Container/VM is created)
-      - [-] `--network=none`, and attaching only to `--internal` networks, are not supported: a Container/VM needs a network that provides a default route, over which `docker exec` reaches the VM
+      - [-] `--network=none`, and attaching only to `--internal` networks, are not supported: a Container/VM needs a network that provides a default route, over which `docker exec` reaches the VM, or a macvlan network (see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks))
       - [+] Dual-stack (IPv4 and IPv6) networking is supported, automatically, where the host and Docker are already configured for IPv6 (see `--env=RUNCVM_IPV6=<0|1>`)
       - [-] IPv6-only networks (i.e. with no IPv4 connectivity at all) are not supported: a working IPv4 leg is required
       - [-] `--dns=<IPv6 address>` is not supported: the VM's DNS requests are proxied via `dnsmasq` running in the container, whose own traffic reaches the network only over IPv4 (as with IPv4, the VM holds the container's Docker-assigned address, and the container has no IPv6 address or route of its own)
@@ -629,7 +629,7 @@ docker network create -d macvlan --subnet=192.168.1.0/24 --gateway=192.168.1.1 -
 docker run -d --runtime=runcvm --network=lan --ip=192.168.1.50 --name=appliance <image>
 ```
 
-The LAN reaches the Container/VM directly, by its address. `docker exec` reaches it as on any other network. `docker exec` and the DNS names of containers do not need a router at the network's gateway address, so they also work on an isolated LAN segment.
+The LAN reaches the Container/VM directly, by its address. `docker exec` reaches it as on any other network. `docker exec` and the DNS names of containers do not need a router at the network's gateway address, so they also work on an isolated LAN segment. They do not need a gateway at all: on a macvlan network created without `--gateway`, the Container/VM has no default route, and `docker exec` and DNS still work. On a dual-stack macvlan network (`--ipv6`), the Container/VM has its IPv6 address, and its own IPv6 link-local address, on the LAN.
 
 To do this, RunCVM gives the VM one route of its own: a route on the link to RunCVM's DNS address (`169.254.53.53`, or the value of `RUNCVM_DNS_IP`), in the VM's `local` routing table. The kernel looks in that table before the `main` table, so the route takes precedence over the default route. `ip route` shows only the `main` table, so it shows the routes that Docker configured and not this route. To see the route, use `ip route show table local` or `ip route get 169.254.53.53`. If software in the VM flushes the `main` table, for example a DHCP client, the route stays.
 
