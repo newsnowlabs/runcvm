@@ -11,6 +11,9 @@ address. A Container/VM on a macvlan network created over that parent then:
 - reaches the LAN peer, and the LAN peer reaches it (unicast, which needs ARP,
   i.e. broadcast, to resolve the peer's and the VM's own MAC);
 - reaches an IPv4 multicast group on the segment and gets a reply;
+- reaches an address off the network, held by the LAN peer, through its
+  default route, and is reached from that address (the LAN peer is its
+  router);
 - reaches, and is reached by, a plain runc container on the same macvlan
   network (two macvlan siblings on one parent), and resolves its name;
 - after 'docker restart' with no host at the gateway address (an isolated
@@ -20,12 +23,31 @@ address. A Container/VM on a macvlan network created over that parent then:
   the enslaved interface's MAC cleared. The restart gives the VM an empty ARP
   cache, so it holds no MAC for the gateway from before.
 
+Then, with still no host at the gateway address, Container/VMs on the macvlan
+network and a second network, in three combinations: a user-defined bridge
+network holding the default route; a user-defined bridge network with the
+macvlan network holding the default route; and a second macvlan network, on a
+second parent with no host on its LAN, with the first holding the default
+route. Each Container/VM answers 'docker exec', has its default route on the
+network gw-priority chose, has RunCVM's route to its DNS address (in the
+'local' table, on the macvlan interface) only where a macvlan network holds
+the default route, and reaches, and is reached by, a plain container on each
+network, by name. Where the bridge network holds the default route, the
+Container/VM also reaches the internet through it (a DNS query to 1.1.1.1,
+and a TCP connection to ghcr.io:443), wherever a plain container attached
+the same way does; where that container cannot, the host gives containers
+no internet access, and those checks are skipped. These cases need Docker
+29.4 or later, as gw-priority does not choose the default route reliably in
+earlier releases; with an earlier release, or another engine, they are
+skipped.
+
 The LAN is a veth pair and a network namespace, so the test needs root and the
 macvlan driver on the host. Where it cannot build the LAN, it is skipped.
 """
 
 import atexit
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,15 +59,21 @@ BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 120
 
 SUBNET = "10.123.45.0/24"
 GW_IP = "10.123.45.1"      # the LAN peer, in the namespace; also the network's gateway
+OFFNET_IP = "10.124.0.1"   # also the LAN peer's, off the network: reached through the gateway
 VM_IP = "10.123.45.50"
 RUNC_IP = "10.123.45.60"
 MCAST = "224.0.0.1"        # the all-hosts group; a host on the segment replies to an echo to it
+SUBNET2 = "10.123.46.0/24" # the second macvlan network's; nothing on its LAN answers its gateway
+GW_IP2 = "10.123.46.1"
+DNS_IP = "169.254.53.53"   # RunCVM's DNS address (RUNCVM_DNS_IP's default)
 
 # Short, unique names: a network interface name is at most 15 characters.
 SID = os.urandom(4).hex()          # 8 hex characters
 PARENT = "mvp" + SID               # the macvlan parent, in the host
 PEER = "mvl" + SID                 # the veth peer, moved into the namespace
 NS = "mvn" + SID                   # the network namespace holding the peer
+PARENT2 = "mvq" + SID              # the second macvlan parent, in the host: one end of a veth pair
+PARENT2_PEER = "mvr" + SID         # its other end, also in the host, with no address
 
 
 def host(*args, check=False, timeout=30):
@@ -60,6 +88,16 @@ def host(*args, check=False, timeout=30):
 def teardown_lan():
     host("ip", "netns", "del", NS)
     host("ip", "link", "del", PARENT)
+    host("ip", "link", "del", PARENT2)
+
+
+def docker_at_least(major, minor):
+    """Whether the engine is Docker, with dockerd at version major.minor or later."""
+    if t.ENGINE != "docker":
+        return False
+    r = t.docker("version", "--format", "{{.Server.Version}}")
+    m = re.match(r"(\d+)\.(\d+)", r.stdout.strip()) if r.returncode == 0 else None
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (major, minor)
 
 
 def exec_ok(container, *cmd):
@@ -86,6 +124,7 @@ try:
     host("ip", "-n", NS, "addr", "add", GW_IP + "/24", "dev", PEER, check=True)
     host("ip", "-n", NS, "link", "set", PEER, "up", check=True)
     host("ip", "-n", NS, "link", "set", "lo", "up", check=True)
+    host("ip", "-n", NS, "addr", "add", OFFNET_IP + "/32", "dev", "lo", check=True)
     host("ip", "link", "set", PARENT, "up", check=True)
     # Let the peer answer an ICMP echo to a multicast group (the kernel ignores one by default),
     # so the multicast check below tests delivery over the segment, not this sysctl.
@@ -141,6 +180,14 @@ t.check("LAN peer -> Container/VM ping", 0, r.returncode)
 ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", MCAST)
 t.check("Container/VM -> multicast reply received", True, "bytes from" in out)
 
+# The Container/VM reaches an address off the network through its default route, and is reached
+# from it: the LAN peer, as the network's gateway, is its router to that address.
+ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", OFFNET_IP)
+t.check("Container/VM -> address off the network, through the gateway", True, ok)
+
+r = host("ip", "netns", "exec", NS, "ping", "-c", "2", "-w", "6", "-I", OFFNET_IP, VM_IP, timeout=10)
+t.check("address off the network -> Container/VM, through the gateway", 0, r.returncode)
+
 # The Container/VM and the plain container reach each other (two macvlan siblings on one parent).
 if t.wait_for_exec(peer, BOOT_TIMEOUT):
     ok, out = exec_ok(peer, "ping", "-c", "2", "-w", "4", VM_IP)
@@ -164,5 +211,129 @@ if t.check("Container/VM answers 'docker exec' after restart, with no host at th
     ok, out = exec_ok(vm, "ping", "-c", "1", "-w", "4", peer)
     t.check("Container/VM resolves the plain container's name, with no host at the gateway address",
             True, "(%s)" % RUNC_IP in out)
+
+# Several networks: the macvlan network (still with no host at its gateway address) and a second
+# network, in three combinations, each Container/VM with a plain container on each network as a peer.
+if not docker_at_least(29, 4):
+    t.skip_check("several networks", "needs Docker 29.4 or later (gw-priority)")
+    t.finish()
+
+host("ip", "link", "add", PARENT2, "type", "veth", "peer", "name", PARENT2_PEER, check=True)
+host("ip", "link", "set", PARENT2, "up", check=True)
+host("ip", "link", "set", PARENT2_PEER, "up", check=True)
+
+bridge_net = t.unique("macvlan-br")
+r = t.docker("network", "create", "--subnet", "10.123.47.0/24", *t.labels(), bridge_net)
+t.cleanup_network(bridge_net)
+t.check("a user-defined bridge network is created", 0, r.returncode)
+network2 = t.unique("macvlan2")
+r = t.docker("network", "create", "-d", "macvlan", "--subnet", SUBNET2, "--gateway", GW_IP2,
+             "-o", "parent=" + PARENT2, *t.labels(), network2)
+t.cleanup_network(network2)
+t.check("a second macvlan network is created", 0, r.returncode)
+
+NETS = {"mv1": network, "mv2": network2, "br": bridge_net}
+PREFIXES = {"mv1": "10.123.45.", "mv2": "10.123.46.", "br": "10.123.47."}
+PEERS = {"mv1": peer, "mv2": t.unique("macvlan2-peer"), "br": t.unique("macvlan-br-peer")}
+for key in ("mv2", "br"):
+    t.cleanup_container(PEERS[key])
+    r = t.docker("run", "-d", "--name", PEERS[key], *t.labels(), "--network", NETS[key],
+                 "alpine", "sleep", "3600")
+    t.check("a plain container starts on the %s network" % key, 0, r.returncode)
+    t.check("the plain container on the %s network is ready" % key, True,
+            t.wait_for_exec(PEERS[key], BOOT_TIMEOUT))
+
+# (label, the networks in '--network' order, the network gw-priority gives the default route,
+#  whether to check internet access through it)
+CASES = [
+    ("bridge-gw+macvlan", ["br", "mv1"], "br", True),
+    ("bridge+macvlan-gw", ["br", "mv1"], "mv1", False),
+    ("macvlan-gw+macvlan", ["mv1", "mv2"], "mv1", False),
+]
+
+# Internet access: a DNS query straight to a public resolver, and a TCP connection to the registry
+# that RunCVM's CI pulls images from.
+EGRESS = [
+    ("DNS query to 1.1.1.1", ["nslookup", "ghcr.io", "1.1.1.1"]),
+    ("TCP connection to ghcr.io:443", ["sh", "-c", "nc -w 5 ghcr.io 443 </dev/null"]),
+]
+
+
+def run_case(case):
+    """Start a Container/VM on the case's networks, and gather all that its checks need."""
+    label, networks, gw_key, egress = case
+    name = t.unique("macvlan-mn-" + label.replace("+", "-"))
+    t.cleanup_container(name)
+    net_opts = []
+    for key in networks:
+        net_opts += ["--network", "name=%s%s" % (NETS[key], ",gw-priority=10" if key == gw_key else "")]
+    res = {"case": case}
+
+    # A plain container attached the same way shows whether the host gives containers internet
+    # access at all.
+    if egress:
+        twin = t.unique("macvlan-mn-twin")
+        t.cleanup_container(twin)
+        r = t.docker("run", "-d", "--name", twin, *t.labels(), *net_opts, "alpine", "sleep", "3600")
+        twin_up = r.returncode == 0 and t.wait_for_exec(twin, BOOT_TIMEOUT)
+        res["twin_egress"] = [twin_up and exec_ok(twin, *cmd)[0] for _, cmd in EGRESS]
+    r = t.docker("run", "-d", "--name", name, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
+                 *net_opts, "alpine", "sleep", "3600")
+    res["start"] = (r.returncode, r.stdout)
+    if r.returncode != 0:
+        return res
+    res["exec"] = t.wait_for_exec(name, BOOT_TIMEOUT)
+    if not res["exec"]:
+        return res
+    ok, out = exec_ok(name, "sh", "-c", "ip -o -4 addr show; echo ---; ip route; echo ---; ip route show table local")
+    res["state"] = out if ok else ""
+    res["vm_to_peer"] = {key: exec_ok(name, "ping", "-c", "1", "-w", "4", PEERS[key])[0] for key in networks}
+    res["peer_to_vm"] = {key: exec_ok(PEERS[key], "ping", "-c", "1", "-w", "4", name)[0] for key in networks}
+    if egress:
+        res["vm_egress"] = [exec_ok(name, *cmd)[0] for _, cmd in EGRESS]
+    return res
+
+
+for res in t.parallel(run_case, CASES, remove=True):
+    label, networks, gw_key, egress = res["case"]
+    if not t.check("%s: Container/VM starts" % label, 0, res["start"][0]):
+        t.log(res["start"][1])
+        continue
+    if not t.check("%s: Container/VM boots and 'docker exec' works" % label, True, res["exec"]):
+        continue
+
+    addrs, main, local = (res["state"].split("---\n") + ["", ""])[:3]
+    ifname = {}         # network -> the VM's interface on it, found by its address
+    for line in addrs.splitlines():
+        f = line.split()
+        if len(f) >= 4 and f[2] == "inet":
+            for key, prefix in PREFIXES.items():
+                if f[3].startswith(prefix):
+                    ifname[key] = f[1]
+    t.check("%s: an interface on each network" % label, sorted(networks), sorted(ifname))
+
+    m = re.search(r"^default via \S+ dev (\S+)", main, re.M)
+    t.check("%s: default route on the %s network" % (label, gw_key), ifname.get(gw_key), m and m.group(1))
+
+    # RunCVM's route to its DNS address, in the 'local' table on the default route's interface,
+    # only where that is a macvlan interface; never in 'main'.
+    dns_routes = [line.split() for line in local.splitlines() if line.split()[:1] == [DNS_IP]]
+    expected = [[DNS_IP, "dev", ifname.get(gw_key), "scope", "link"]] if gw_key.startswith("mv") else []
+    t.check("%s: RunCVM's DNS route in the 'local' table" % label, expected, dns_routes)
+    t.check("%s: no DNS route in the 'main' table" % label, False, DNS_IP in main)
+
+    for key in networks:
+        t.check("%s: Container/VM -> plain container on the %s network, by name" % (label, key),
+                True, res["vm_to_peer"][key])
+        t.check("%s: plain container on the %s network -> Container/VM, by name" % (label, key),
+                True, res["peer_to_vm"][key])
+
+    if egress:
+        for (desc, _), twin_ok, vm_ok in zip(EGRESS, res["twin_egress"], res["vm_egress"]):
+            desc = "%s: internet access, %s" % (label, desc)
+            if twin_ok:
+                t.check(desc, True, vm_ok)
+            else:
+                t.skip_check(desc, "a plain container attached the same way has none either")
 
 t.finish()
