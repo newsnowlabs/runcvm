@@ -153,6 +153,29 @@ jobs:
           WAIT_MINUTES: 55
         run: .github/arm64-metal/launch wait
 
+      # On the host, with the host's own checkout of .github/dockerhub-login. The token goes on
+      # the SSH connection's stdin, so that it is on no command line, and not in the host's
+      # user data, which the host and the AWS API can read.
+      - name: Log in to Docker Hub
+        env:
+          IP: ${{ steps.launch.outputs.ip }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          podmans=()
+          for engine in $ENGINES; do
+            case "$engine" in
+              docker) ;;
+              podman) podmans+=(podman) ;;
+              *) podmans+=("/usr/local/sbin/$engine") ;;
+            esac
+          done
+          printenv DOCKERHUB_TOKEN | ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" \
+            "ubuntu@$IP" DOCKERHUB_USERNAME="$(printf %q "$DOCKERHUB_USERNAME")" \
+            runcvm/.github/dockerhub-login "${podmans[@]}" ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+
       - name: Integration tests (${{ env.TESTS }}, ${{ env.SHARDS }} shards, ${{ env.ENGINES }})
         timeout-minutes: 90
         env:
