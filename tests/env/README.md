@@ -27,8 +27,10 @@ To launch a published image, give its name in place of `runcvm-l1` in [Launching
 ## Building
 
 ```sh
-docker build -t runcvm-l1 tests/env
+docker build -t runcvm-l1 --build-context podman-engine=tests/engines/podman tests/env
 ```
+
+The build needs `tests/engines/podman` as the named context `podman-engine`, for the static Podman builds. See [Packages](#packages). `tests/env/build.sh` gives the build this context.
 
 Alternatively, to tag the image as published, `ghcr.io/newsnowlabs/runcvm/images/test-l1:<tag>`, and optionally push it, run:
 
@@ -130,7 +132,10 @@ A generator decides the mode before any unit starts. For each further mode it ne
 
 - **Base:** Ubuntu 24.04 LTS (`ubuntu:24.04`).
 - **Everyday tools:** systemd, udev, D-Bus, git, Python 3 (for `tests/run`), kmod, iproute2, jq, curl, sudo, procps, psmisc and less.
+- **AppArmor:** its user-space tools and Ubuntu's profiles, which load at boot, so that Docker and Podman confine containers with their AppArmor profiles (`docker-default`, `containers-default`) as on a stock Ubuntu host, where L1's kernel has AppArmor enabled. Without them, the kernel enforces no profile, and differences such as Podman's profile refusing a container any signal but SIGINT, SIGQUIT, SIGKILL and SIGTERM from Podman's OCI runtime would not show in L1.
 - **Docker:** Docker CE from Docker's own repository (see [Building](#building)), with the buildx and compose plugins. buildx provides the BuildKit that `./build/build.sh` needs.
+- **Podman:** Ubuntu's `podman` package, with RunCVM registered as its `runcvm` runtime in `/etc/containers/containers.conf.d/runcvm.conf`, as RunCVM's installer does, for running the tests with rootful Podman (`tests/run --engine podman`). It uses the runc that Docker's `containerd.io` package installs.
+- **Static Podman:** the static Podman builds pinned in `tests/engines/podman/static-versions`, installed by `tests/engines/podman/install-static` beside Ubuntu's Podman. Each version is in `/opt/podman-<version>`, with its own configuration in `/etc/containers-podman-<version>` and its storage in `/var/lib/containers/podman-static-<version>`, on L1's disk. To run the tests with a version, run `RUNCVM_TEST_PODMAN=/usr/local/sbin/podman-<version> tests/run --engine podman`.
 
 During the build, `systemctl` is diverted to a stand-in, `build/systemctl`. No systemd is running, so the stand-in:
 
@@ -157,12 +162,13 @@ The dev user is `runcvm`:
 
 ```
 VOLUME /disks
-ENV RUNCVM_DISKS=/disks/l1,/var/lib/docker:/var/lib/containerd:/opt/runcvm:/home,ext4,40G
+ENV RUNCVM_DISKS=/disks/l1,/var/lib/docker:/var/lib/containerd:/var/lib/containers:/opt/runcvm:/home,ext4,40G
 ```
 
-A single disk holds `/var/lib/docker`, `/var/lib/containerd`, `/opt/runcvm` and `/home`, in the default `subdirs` layout (see the RunCVM README's `RUNCVM_DISKS`). Without the disk, these paths would be served over virtiofs:
+A single disk holds `/var/lib/docker`, `/var/lib/containerd`, `/var/lib/containers`, `/opt/runcvm` and `/home`, in the default `subdirs` layout (see the RunCVM README's `RUNCVM_DISKS`). Without the disk, these paths would be served over virtiofs:
 
 - `/var/lib/docker` and `/var/lib/containerd`: Docker would fall back to its slow `vfs` storage driver, as overlayfs cannot use virtiofs;
+- `/var/lib/containers`: Podman's storage, likewise; and virtiofs, which RunCVM's `virtiofsd` serves without `CAP_SYS_ADMIN` unless `RUNCVM_SYS_ADMIN=1`, cannot hold the `trusted.*` extended attributes that tests set on Podman volumes;
 - `/opt/runcvm`: L2s would see L1's RunCVM over a second, nested, virtiofs;
 - `/home`: builds and checkouts would be slower than on a block device.
 
@@ -172,8 +178,8 @@ Being sparse, the backing file can outgrow the free space on L0's filesystem whi
 
 ```sh
 docker run -d --runtime=runcvm -m 4g --cpus=4 --stop-timeout=120 --name=runcvm-l1 \
-  --env=RUNCVM_DISKS=/disks/l1,/var/lib/docker:/var/lib/containerd:/opt/runcvm:/home,ext4,40G,prealloc=on runcvm-l1
-docker exec runcvm-l1 runcvm-l1-check --disks=/disks/l1,/var/lib/docker:/var/lib/containerd:/opt/runcvm:/home,ext4,40G,prealloc=on
+  --env=RUNCVM_DISKS=/disks/l1,/var/lib/docker:/var/lib/containerd:/var/lib/containers:/opt/runcvm:/home,ext4,40G,prealloc=on runcvm-l1
+docker exec runcvm-l1 runcvm-l1-check --disks=/disks/l1,/var/lib/docker:/var/lib/containerd:/var/lib/containers:/opt/runcvm:/home,ext4,40G,prealloc=on
 ```
 
 `prealloc=on` also applies to an existing disk, which it allocates in full when L1 next starts.
@@ -245,7 +251,7 @@ Claude Code is installed only when the build is given a version and that version
 ```sh
 v=<version>
 sha=$(curl -fsSL https://downloads.claude.ai/claude-code-releases/$v/manifest.json | jq -r '.platforms["linux-x64"].checksum')
-docker build -t runcvm-l1 --build-arg CLAUDE_CODE_VERSION=$v --build-arg CLAUDE_CODE_SHA256=$sha tests/env
+docker build -t runcvm-l1 --build-context podman-engine=tests/engines/podman --build-arg CLAUDE_CODE_VERSION=$v --build-arg CLAUDE_CODE_SHA256=$sha tests/env
 ```
 
 The build checks the downloaded binary against the checksum, installs it as the `runcvm` user's `~/.local/bin/claude`, and configures it to:

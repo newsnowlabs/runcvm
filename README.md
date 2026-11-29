@@ -134,7 +134,10 @@ RunCVM suits workloads that need what a container cannot give them, a whole mach
 - **Very short-lived containers in large numbers.** Each Container/VM boots a kernel, taking a few seconds, and runs a VM of its own, sized by its memory and CPU limits.
 - **Workloads that rely on container features RunCVM does not provide**, such as adding networks to, or removing them from, a running Container/VM (`docker network connect` and `disconnect`): networks may be attached before a Container/VM starts, or while it is stopped. See [Features and limitations](#features-and-limitations).
 - **Hosts without KVM.** Without KVM, a Container/VM runs only under QEMU's software emulation, which is much slower, and only when allowed to (see [`RUNCVM_QEMU_ACCEL`](#runcvm_qemu_accel)).
-- **Podman, arm64 hosts and macOS.** Podman support is experimental. arm64 hosts, including Macs with Apple M3 or later chips, are supported experimentally, by v2.0.0 pre-releases (see [System requirements](#system-requirements)); Macs with M1 or M2 chips are not supported.
+- **Podman, arm64 hosts and macOS.**
+  - Podman support is experimental, and RunCVM supports only rootful Podman. See [Podman support](#podman-support).
+  - Support for arm64 hosts is experimental, in v2.0.0 pre-releases. This includes Macs with Apple M3 or later chips. See [System requirements](#system-requirements).
+  - Macs with M1 or M2 chips are not supported.
 
 ## Contents
 
@@ -149,6 +152,7 @@ RunCVM suits workloads that need what a container cannot give them, a whole mach
   - [Project ambitions](#project-ambitions)
 - **Installing**
   - [System requirements](#system-requirements)
+    - [Podman support](#podman-support)
   - [Installation](#installation)
     - [Registering the runtime by hand](#registering-the-runtime-by-hand)
     - [Install on Google Cloud](#install-on-google-cloud)
@@ -162,6 +166,7 @@ RunCVM suits workloads that need what a container cannot give them, a whole mach
   - [RunCVM vs Kata comparison](#runcvm-vs-kata-comparison)
   - [More examples](#more-examples)
   - [Option reference](#option-reference)
+  - [Host settings](#host-settings)
 - **Maintaining and developing**
   - [Upgrading](#upgrading)
   - [Building](#building)
@@ -241,6 +246,21 @@ Stable RunCVM releases are continuously tested on x86-64 hosts with KVM running 
 
 Experimental arm64 support is periodically tested with KVM on AWS Graviton instances, and on Macs with Apple M3 or later chips in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
 
+### Podman support
+
+Podman support is experimental. RunCVM supports rootful Podman only. Rootless Podman is not supported.
+
+The integration tests are run with rootful Podman on x86-64 hosts with KVM, running Ubuntu 24.04 LTS. These Podman versions are tested:
+- 4.9.3, from Ubuntu's `podman` package;
+- 5.8 and 6.2, as static builds.
+
+To run a Container/VM, use `podman run --runtime=runcvm`. The installer registers RunCVM with Podman. See [Registering the runtime by hand](#registering-the-runtime-by-hand).
+
+These limits apply under Podman:
+- **Runtime selection through Podman's Docker-compatible API.** Podman's Docker-compatible API ignores the runtime that a client names. Thus `docker compose` and other Docker clients that connect to Podman's socket run every container with Podman's default runtime, not with RunCVM. This applies to `podman compose` when it runs Docker Compose. Use `podman run --runtime=runcvm` or `podman create --runtime=runcvm`.
+- **Stop signals on hosts with AppArmor.** On some hosts, `podman stop` cannot send a stop signal other than SIGTERM, SIGINT or SIGQUIT. See [Registering the runtime by hand](#registering-the-runtime-by-hand).
+- **Features not tested under Podman.** IPv6, and Container/VMs with more than one network, are tested only under Docker.
+
 ## Installation
 
 Run:
@@ -272,8 +292,8 @@ The installation script:
     - Enables the RunCVM runtime, by setting `runtimes.runcvm.path` in `/etc/docker/daemon.json` to `/opt/runcvm/scripts/runcvm-runtime`, leaving any other runtimes there unchanged (see [Registering the runtime by hand](#registering-the-runtime-by-hand))
     - Restarts `dockerd`, if it can be detected how for your system (e.g. `systemctl restart docker`)
     - Verifies that RunCVM is recognised via `docker info`
-  - For Podman support (experimental):
-    - Displays instructions on patching `/etc/containers/containers.conf`
+  - For Podman support (experimental), where Podman is installed:
+    - Registers the RunCVM runtime with Podman, in a drop-in file of its own, `/etc/containers/containers.conf.d/runcvm.conf`, leaving `/etc/containers/containers.conf` unchanged
 
 Following installation, launch a basic test RunCVM Container/VM:
 
@@ -305,11 +325,14 @@ Then restart `dockerd` (e.g. `sudo systemctl restart docker`), and check that Do
 docker info --format '{{.Runtimes.runcvm.Path}}'
 ```
 
-For Podman (experimental), add the following to the `[engine.runtimes]` section of `/etc/containers/containers.conf`:
+For Podman (experimental), the RunCVM runtime is an entry in the `[engine.runtimes]` table of Podman's configuration, which the installer writes to `/etc/containers/containers.conf.d/runcvm.conf`; the same entry may instead be added to that table in `/etc/containers/containers.conf`:
 
 ```toml
+[engine.runtimes]
 runcvm = [ "/opt/runcvm/scripts/runcvm-runtime" ]
 ```
+
+On hosts that enforce AppArmor with Podman's own profiles, such as Ubuntu 24.04, Podman's profile for containers (`containers-default`) lets a container receive only SIGINT, SIGQUIT, SIGKILL and SIGTERM from Podman's OCI runtime, for any runtime, not only RunCVM. So `podman stop` cannot deliver another stop signal, such as the SIGRTMIN+3 that images for systemd declare, and that Podman uses for any container it runs in systemd mode (e.g. with `/sbin/init` as its command): the Container/VM is killed when the stop timeout runs out, rather than shut down cleanly. To stop it cleanly there, launch it with `--stop-signal=SIGTERM`, which RunCVM treats the same way (see [`RUNCVM_SHUTDOWN`](#runcvm_shutdown)), or with `--security-opt apparmor=unconfined`.
 
 ### Install on Google Cloud
 
@@ -540,6 +563,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [+] `--env` (or `-e`), `--env-file` is supported
       - [+] `--entrypoint` is supported
       - [+] `--init` - is supported (but runs RunCVM's own VM init process rather than Docker's default, `tini`)
+      - [-] `--cap-add`, `--cap-drop` and `--security-opt=no-new-privileges` are unsupported: the Container/VM starts, but they have no effect on the workload, which runs under the VM's own kernel, and a future release may apply them to the VM's processes. Nor are they a supported way to change how RunCVM's own processes in the container are confined: by default ([`RUNCVM_CAPS=minimal`](#runcvm_caps)) those processes hold exactly the capabilities they need, whatever the container was given (see [Security](#features-and-limitations)), and [`RUNCVM_SYS_ADMIN=1`](#runcvm_sys_admin) adds `CAP_SYS_ADMIN` where it's needed.
    - stdio/Terminals
       - [+] `--detach` (or `-d`) is supported
       - [+] `--interactive` (or `-i`) is supported
@@ -564,9 +588,16 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
 - `docker exec`
    - [+] `--user` (or `-u`), `--workdir` (or `-w`), `--env` (or `-e`), `--env-file`, `--detach` (or `-d`), `--interactive` (or `-i`) and `--tty` (or `-t`) are all supported
    - [+] Stdout and Stderr _are_ independently multiplexed so `docker exec <container> bash -c 'echo stdout; echo stderr >&2' >/tmp/stdout 2>/tmp/stderr` _does_ produce the expected result
+   - [-] `docker exec <container> --- <command>` runs `<command>` in the container on the host, rather than in the VM, only where the host enables it: see [`RUNCVM_EXEC_PASSTHROUGH`](#runcvm_exec_passthrough)
 - Security
-   - [-] The container's seccomp filter is removed, so the processes RunCVM runs in the container on the host (QEMU, `virtiofsd` and `dnsmasq`) are not seccomp-filtered, as a standard container's processes are by Docker's default profile; a profile given with `--security-opt seccomp=…` is also ignored. The workload itself runs in the VM, behind the VM's kernel.
-   - The RunCVM software package at `/opt/runcvm` is mounted read-only within RunCVM containers. Container applications cannot compromise RunCVM, but they can execute binaries from within the RunCVM package. The set of binaries available to the VM may be reduced to a minimum in a later version.
+   - [+] The processes that RunCVM runs in the container on the host are seccomp-filtered. By default, their profile is narrower than a standard container's: see [`RUNCVM_SECCOMP`](#runcvm_seccomp). The filter does not apply to the workload, which runs in the VM.
+   - [-] `--security-opt seccomp=unconfined`, `--security-opt seccomp=<file>` and `--privileged` do not set this filter as they set a standard container's: see [`RUNCVM_SECCOMP`](#runcvm_seccomp).
+   - [+] RunCVM's processes in the container on the host hold, by default, only the capabilities they need, whatever the container was given (`--cap-add`, `--cap-drop`, `--privileged` or `--security-opt=no-new-privileges`): see [`RUNCVM_CAPS`](#runcvm_caps). The workload keeps its own capabilities under the VM's kernel.
+      - [-] Other effects of the container's options remain as the engine applies them: `--privileged` still gives the container the host's devices, an unrestricted device cgroup, a writable `/sys`, and no masked paths or AppArmor profile.
+   - [+] RunCVM's processes in the container, including those `docker exec` starts to relay each command to the VM, run with `no_new_privs`, whatever the container or the exec was given: executing a setuid or setgid file, or one with file capabilities, gives them no privileges they do not already hold. The workload runs under the VM's own kernel, where this does not apply.
+   - [+] RunCVM's processes in the container dump no core (`RLIMIT_CORE` 0), whatever the container was given (e.g. `--ulimit core=-1`), as QEMU's core dump would hold the VM's memory. The workload runs under the VM's own kernel, whose limits apply to it.
+   - [+] In the container on the host, the VM's root filesystem is mounted `nosuid` and `nodev`, so that no process there gains privileges from a setuid file, or reaches a device through a device node, that the workload creates; in the VM, setuid files and device nodes work as the VM's kernel allows.
+   - The RunCVM software package at `/opt/runcvm` is mounted read-only (and `nosuid` and `nodev`) within RunCVM containers. Container applications cannot compromise RunCVM, but they can execute binaries from within the RunCVM package. The set of binaries available to the VM may be reduced to a minimum in a later version.
 - Kernels
    - [+] Use any kernel, either one pre-packaged with RunCVM or roll your own
    - [+] RunCVM will try to select an appropriate kernel to use based on examination of `/etc/os-release` within the image being launched.
@@ -654,6 +685,8 @@ The VM's root filesystem is the container's own filesystem, served over virtiofs
 - `/var/lib/containerd`: the storage of the containerd service that Docker's packages (e.g. as installed by `get.docker.com`) run `dockerd` with. With Docker's [containerd image store](https://docs.docker.com/engine/storage/containerd/), the default for new installations of Docker Engine 29 and later, this holds images and their unpacked layers.
 
 One disk can hold both directories, in its subdirectories `var-lib-docker` and `var-lib-containerd` (see [Disk layouts](#disk-layouts)), so the two share the disk's space and you size only one disk. Give the disk both destinations whichever image store `dockerd` uses, and however it was installed: a `dockerd` that starts its own containerd, as in the `docker:dind` image, keeps containerd's storage under `/var/lib/docker`, and leaves `/var/lib/containerd` empty.
+
+Podman in a Container/VM has the same requirement. Rootful Podman keeps its storage in `/var/lib/containers`. Give Podman a disk that holds this directory, e.g. `RUNCVM_DISKS=/disks/podman,/var/lib/containers,ext4,10G`. One disk can hold the storage of Docker and of Podman: add `/var/lib/containers` to the destinations of the disk.
 
 For example, to launch `dockerd` from the `docker:dind` image with a 10G disk, whose backing file is in a Docker volume on the host, and run a container in it:
 
@@ -869,6 +902,8 @@ RunCVM options are specified either via standard `docker run` options (see [Feat
 
 A value set on the command line overrides the image's. Variables set with `docker exec --env` have no effect, except [`RUNCVM_RUNTIME_DEBUG=1`](#runcvm_runtime_debug), which logs the runtime's handling of that `docker exec`. On a shell command line, quote a value that holds shell metacharacters, such as `;` in `--env='RUNCVM_DISKS=<disk1>;<disk2>'`.
 
+Settings for the whole host, which no container can override, are in [Host settings](#host-settings).
+
 ### RUNCVM_KERNEL
 
 **`RUNCVM_KERNEL=<dist>[/<version>]`**
@@ -946,7 +981,7 @@ In the keyed form, each field is split at its first `=`, so values may contain `
 
 Every destination, whatever the disk's layout, other than a whole-root disk's `/`, must be an absolute path other than `/`, without `.` or `..` components, whitespace or `\`. No destination or backing file path may contain an ASCII control character (a byte 0x01–0x1F or 0x7F), as given or once symbolic links are resolved, including links in the directories above a backing file; such a spec is rejected, shown in bash's `$'…'` notation. (Whitespace here means ASCII whitespace: UTF-8 characters, such as a non-breaking space, are allowed.) No two disks may have one backing file, whether named by one path, by another path leading to the same file, or as hard links to one file; nor may two existing disks have one filesystem UUID (as a copy of a disk's backing file does), by which the VM finds each disk. Every spec is checked, including each existing disk's filesystem, layout and UUID, and each new disk's size, before anything is created: an invalid spec anywhere in `RUNCVM_DISKS` creates no directory, backing file or filesystem. A new `ext4` disk, which RunCVM's `mke2fs` populates, can leave out at most 256 paths below its destinations, and with layout `subdirs` have at most 64 destinations; a spec beyond either limit is rejected likewise.
 
-When first created, the backing file will be created as a sparse file to the specified `<size>`, formatted with the specified `<filesystem>`, and prepopulated with any files preexisting at each `<dst>`, with their ownership, modes, timestamps, extended attributes and hard links. An `ext4` disk is formatted and prepopulated in the container, by `mke2fs`. A disk with another filesystem is formatted empty in the container, then prepopulated when the VM first boots with it, before anything is mounted over the destinations, by copying each `<dst>` with RunCVM's own `cp -a`, before the VM switches to any whole-root disk. (`trusted.*` extended attributes are copied only if the container has `CAP_SYS_ADMIN`, e.g. with `--cap-add=SYS_ADMIN`, because `mke2fs` runs in the container. For a disk with another filesystem, they are copied only with `--env=RUNCVM_SYS_ADMIN=1` as well, as the VM reads the container's files through `virtiofsd`, which otherwise drops the capability.)
+When first created, the backing file will be created as a sparse file to the specified `<size>`, formatted with the specified `<filesystem>`, and prepopulated with any files preexisting at each `<dst>`, with their ownership, modes, timestamps, extended attributes and hard links. An `ext4` disk is formatted and prepopulated in the container, by `mke2fs`. A disk with another filesystem is formatted empty in the container, then prepopulated when the VM first boots with it, before anything is mounted over the destinations, by copying each `<dst>` with RunCVM's own `cp -a`, before the VM switches to any whole-root disk. (`trusted.*` extended attributes are copied only with [`--env=RUNCVM_SYS_ADMIN=1`](#runcvm_sys_admin), which gives RunCVM's processes in the container `CAP_SYS_ADMIN`, needed to read them.)
 
 A new disk gets a copy of the image's files at each `<dst>`, with these exceptions:
 
@@ -963,6 +998,12 @@ When RunCVM creates a Container/VM, fstab entries will be drafted, identifying e
 As in Docker, where a deeper mount is mounted over a shallower one, disks, volumes, bind mounts and tmpfs mounts (`--mount type=tmpfs`, `--tmpfs`) are mounted in the VM in order of the depth of their destinations, whatever the order of the disks in `RUNCVM_DISKS`, so each path is the deepest mount at or above it: e.g. with `--mount=type=volume,src=shared,dst=/home/user/shared` and a disk with destination `/home`, the VM's `/home` is on the disk, and `/home/user/shared` is the volume; with disks at `/home` and `/home/b`, or a tmpfs mount or volume at `/home` and a disk at `/home/b`, `/home/b` is that disk; and with a disk at `/home`, a volume at `/home/user/shared` and a disk at `/home/user/shared/db`, each is at its own destination. If the mount above lacks a mountpoint for a mount below it, RunCVM creates one. A disk may not share a destination with another disk or a tmpfs mount. A destination that does not exist in the image is created before any disk is, as a directory with mode `0755`, owned by `root`, as are any missing directories above it. A disk at a volume's or bind mount's destination is mounted over it, so is prepopulated from its contents when created: e.g. a disk at `/var/lib/docker`, where the `docker:dind` image declares a `VOLUME`; this holds too where that disk is itself below another disk or a tmpfs mount. Docker's volumes and bind mounts that a disk or tmpfs mount hides are held during boot and mounted again over it; how they appear in the VM's `/etc/fstab` is set by [`RUNCVM_FSTAB`](#runcvm_fstab). [docs/adr/0002-disk-mount-planning.md](docs/adr/0002-disk-mount-planning.md) records how RunCVM plans the disks, their population and the VM's mounts. A new disk leaves an empty directory at each other disk's `<dst>` below its own, whatever their order, as that disk is mounted there in the VM and holds its files.
 
 Data written to a disk stays in the VM's memory until the VM's kernel writes it out, so whether a disk's contents survive the VM ending depends on how the VM shuts down: see [Shutdown and disk data integrity](#shutdown-and-disk-data-integrity) below.
+
+#### Disk I/O
+
+QEMU accesses each disk's backing file with direct I/O (`cache=none`), bypassing the host's page cache, and asynchronously through Linux io_uring (`aio=io_uring`). RunCVM chooses the asynchronous I/O mode from `/proc` alone, without starting QEMU, and logs a warning to the container's output (`docker logs`) whenever it does not use io_uring. If a Container/VM with disks has a seccomp profile and `RUNCVM_DISK_AIO` is not `native` or `threads`, the profile allows io_uring's system calls (see [`RUNCVM_SECCOMP`](#runcvm_seccomp)). Unless `RUNCVM_DISK_AIO` sets the mode, RunCVM uses `io_uring`, unless `kernel.io_uring_disabled` turns it off (2 for every process, or 1 for a process without `CAP_SYS_ADMIN`), in which case RunCVM uses Linux AIO (`aio=native`). Setting the `RUNCVM_DISK_AIO` environment variable to `io_uring`, `native` or `threads` (a pool of I/O threads, which works wherever the backing file does) forces that mode. With `native` or `threads`, the container's seccomp profile does not allow io_uring's system calls at all, as for a Container/VM with no disks.
+
+The host kernel must have io_uring compiled in (`CONFIG_IO_URING`), as every mainstream kernel since Linux 5.1 has. On a kernel built entirely without it, `kernel.io_uring_disabled` is absent and indistinguishable from a pre-6.6 kernel that supports io_uring, so RunCVM selects `io_uring` and QEMU fails to open the disk; set `RUNCVM_DISK_AIO=native` (or `threads`) on such a host.
 
 #### Preallocated disks
 
@@ -1065,15 +1106,15 @@ This example behaves similarly, except that the `runcvm-disks` persistent Docker
 ##### Example #3
 
 ```console
-docker run -it --runtime=runcvm --init --mount=type=volume,src=runcvm-disks,dst=/disks --env='RUNCVM_DISKS=/disks/data,/var/lib/docker:/var/lib/containerd:/home,ext4,40G' <docker-image>
+docker run -it --runtime=runcvm --init --mount=type=volume,src=runcvm-disks,dst=/disks --env='RUNCVM_DISKS=/disks/data,/var/lib/docker:/var/lib/containerd:/var/lib/containers:/home,ext4,40G' <docker-image>
 ```
 
-In this example, a single 40G backing file at `/disks/data`, in the `runcvm-disks` volume, holds `/var/lib/docker`, `/var/lib/containerd` and `/home`, in its directories `var-lib-docker`, `var-lib-containerd` and `home`. `<docker-image>` would typically run `dockerd`: e.g. `docker:dind`, or an image that runs Docker under systemd, like the one in [Container runtimes inside RunCVM](#container-runtimes-inside-runcvm).
+In this example, a single 40G backing file at `/disks/data`, in the `runcvm-disks` volume, holds `/var/lib/docker`, `/var/lib/containerd`, `/var/lib/containers` and `/home`, in its directories `var-lib-docker`, `var-lib-containerd`, `var-lib-containers` and `home`. `/var/lib/containers` is the storage of rootful Podman. `<docker-image>` would typically run `dockerd`, Podman or both: e.g. `docker:dind`, or an image that runs Docker under systemd, like the one in [Container runtimes inside RunCVM](#container-runtimes-inside-runcvm).
 
 The same disk, in the keyed form:
 
 ```console
-docker run -it --runtime=runcvm --init --mount=type=volume,src=runcvm-disks,dst=/disks --env='RUNCVM_DISKS=src=/disks/data,dst=/var/lib/docker,dst=/var/lib/containerd,dst=/home,fs=ext4,size=40G' <docker-image>
+docker run -it --runtime=runcvm --init --mount=type=volume,src=runcvm-disks,dst=/disks --env='RUNCVM_DISKS=src=/disks/data,dst=/var/lib/docker,dst=/var/lib/containerd,dst=/var/lib/containers,dst=/home,fs=ext4,size=40G' <docker-image>
 ```
 
 > N.B. `/disks` and any paths below it are _reserved mountpoints_. Unlike other mountpoints, these are *NOT* mounted into the VM but only into the container, and are therefore suitable for use for mounting VM disks from backing files that cannot be accessed within the VM's filesystem.
@@ -1151,12 +1192,20 @@ By default, IPv6 is enabled in the VM automatically if a global IPv6 address was
 **`RUNCVM_DNS_IP=<IPv4 address>`**
 
 Sets the address, `169.254.53.53` by default, at which the VM reaches RunCVM's own services in the container:
-- on a user-defined network, the VM's DNS server: the VM's `/etc/resolv.conf` names this address in place of Docker's embedded DNS server (`127.0.0.11`), and `dnsmasq` in the container answers it, forwarding to Docker's DNS;
+- where the container's DNS server is Docker's embedded one (`127.0.0.11`, on Docker's user-defined networks), which only the container can reach, the VM's DNS server: the VM's `/etc/resolv.conf` names this address in its place, and `dnsmasq` in the container answers it, forwarding to Docker's DNS. Elsewhere, the VM's `/etc/resolv.conf` names the container's DNS servers unchanged, and the VM queries them directly: on Docker's default bridge network, and under Podman, whose DNS server on a user-defined network (`aardvark-dns`, at the network's gateway address) the VM reaches through the container's network, as it does the host's servers on Podman's default network;
 - the source address of `docker exec`'s connections to the VM's SSH server, so the VM sees each `docker exec` session as coming from this address, and replies to it.
 
 The default is link-local, so that the VM's traffic to it is never routed beyond the host, and lies outside the link-local addresses that cloud platforms and Kubernetes are known to use: notably `169.254.169.254`, the instance metadata address of AWS, Azure, Google Cloud, OpenStack and others (which on Google Cloud is also the VM's DNS server); AWS's other services in `169.254.169.0/24` and `169.254.170.0/24`; Scaleway's `169.254.42.42`; and Kubernetes NodeLocal DNSCache's `169.254.20.10`. Firewall rules in the VM that block one of those, as hardening against server-side request forgery commonly does, therefore leave RunCVM's DNS and `docker exec` working.
 
-Set another address only if the default clashes with something in your environment, such as software in the VM that intercepts or blocks it. The address must be a unicast IPv4 address, outside `0.0.0.0/8` and `127.0.0.0/8`, and none of the container's own addresses, its gateway's, or RunCVM's bridge address in the container (`169.254.1.1`); a Container/VM with an invalid one fails to start, with an error saying so. An address in `169.254.0.0/16` keeps the VM's traffic to it on the host.
+Set another address only if the default clashes with something in your environment, such as software in the VM that intercepts or blocks it. The address must be a unicast IPv4 address, outside `0.0.0.0/8` and `127.0.0.0/8`, and none of the container's own addresses, its gateway's, or RunCVM's bridge address in the container ([`RUNCVM_BRIDGE_IP`](#runcvm_bridge_ip)); a Container/VM with an invalid one fails to start, with an error saying so. An address in `169.254.0.0/16` keeps the VM's traffic to it on the host.
+
+### RUNCVM_BRIDGE_IP
+
+**`RUNCVM_BRIDGE_IP=<IPv4 address>`**
+
+Sets the address, `169.254.53.1` by default, of the bridge RunCVM creates in the container to join the VM's network interface to the container's network. The bridge needs an address of its own to receive the VM's traffic, but the address is not seen beyond the container: `docker exec`'s connections to the VM leave the bridge from [`RUNCVM_DNS_IP`](#runcvm_dns_ip)'s address instead. The default is link-local, and lies outside both the addresses listed for `RUNCVM_DNS_IP` and those that container engines' networking is known to use in the container, such as `169.254.1.1`, at which rootless Podman's network (`pasta`) answers DNS.
+
+Set another address only if the default clashes with something in your environment. The address must be a unicast IPv4 address, outside `0.0.0.0/8` and `127.0.0.0/8`, other than `RUNCVM_DNS_IP`'s, and none of the container's own addresses or its gateway's; a Container/VM with an invalid one fails to start, with an error saying so.
 
 ### RUNCVM_QEMU_ACCEL
 
@@ -1173,11 +1222,68 @@ Selects how QEMU runs the VM:
 
 Under software emulation (see `RUNCVM_QEMU_ACCEL`), sets the size of QEMU's cache of translated code, in Mb (default 128; from 32 to 4096). This is added to the container's memory limit, in addition to the VM's memory (`--memory`) and the usual allowance for RunCVM's helper processes. Increase it for workloads that run a large amount of code. It has no effect when KVM is used.
 
+### RUNCVM_SECCOMP
+
+**`RUNCVM_SECCOMP=engine-plus|engine|minimal|unconfined`**
+
+The seccomp profile of the processes that RunCVM runs in the container on the host. These are QEMU, `virtiofsd`, `dnsmasq` and RunCVM's own scripts and tools. The profile does not apply to the workload, which runs in the VM.
+
+- `engine-plus` (the default): the engine's default profile, with two changes:
+  - It allows the calls that RunCVM's processes need beyond the engine's profile, as `engine` does.
+  - It denies the calls that RunCVM's processes never make, whatever capabilities the container was given. These are the calls that would most help an attacker to reach the host from a compromised process, such as QEMU. The denied calls are:
+    - the mount API: `mount`, `umount2`, `pivot_root`, `open_tree`, `fsopen` and the rest;
+    - `unshare` and `setns`;
+    - the kernel's keyrings: `keyctl`, `add_key` and `request_key`;
+    - other processes' memory: `ptrace`, `process_vm_readv`, `process_vm_writev`, `pidfd_getfd` and `kcmp`;
+    - the host's kernel, modules, log and swap: `reboot`, `syslog`, `kexec_load`, `init_module`, `swapon` and others;
+    - `bpf`, `perf_event_open` and `userfaultfd`;
+    - file handles: `name_to_handle_at` and `open_by_handle_at`;
+    - `vmsplice` and `personality`;
+    - the NUMA memory-policy calls: `get_mempolicy`, `set_mempolicy` and `mbind`.
+
+  `/opt/runcvm/scripts/seccomp/engine-plus-deny` lists all the denied calls. As under `minimal`, `clone` is allowed only without the flags that create namespaces. A filter cannot inspect the flags of `clone3`, so `clone3` fails with `ENOSYS`, and its callers use `clone`. Thus no process can create or enter namespaces.
+
+  Docker's default profile already denies most of these calls. Podman's default profile allows many of them, such as `mount`, `unshare`, `setns` and `keyctl`. It also allows `clone3` with all flags. If a process needs a call that `engine-plus` denies, use `engine`.
+- `engine`: the engine's default profile, with the calls that RunCVM's processes need beyond it also allowed:
+  - `chroot`, for the sandbox of `virtiofsd`;
+  - io_uring's calls (`io_uring_setup`, `io_uring_enter` and `io_uring_register`), for QEMU's disks.
+
+  RunCVM allows io_uring's calls only for a Container/VM with disks ([`RUNCVM_DISKS`](#runcvm_disks)) that can use io_uring. That is, `RUNCVM_DISK_AIO` must not be `native` or `threads`. QEMU also tries io_uring for its event loop. Without io_uring, QEMU uses epoll. The engine makes this profile from the options that the container was given. Thus it can allow more calls than RunCVM's processes use.
+- `minimal`: RunCVM's own profile, `/opt/runcvm/scripts/seccomp/profile.json`. It replaces the engine's profile, and it also applies where the engine gives no profile.
+  - It allows only the calls that RunCVM's processes need, and io_uring's calls as for `engine`.
+  - Any other call fails with `EPERM`, the profile's default. For a system call that is newer than all the calls that the profile names, runc returns `ENOSYS`.
+  - `clone` is allowed only without the flags that create namespaces, and `clone3` fails with `ENOSYS`. Docker's default profile does the same for a container without `CAP_SYS_ADMIN`.
+
+  The image build makes the profile from lists in `/opt/runcvm/scripts/seccomp/`, for x86-64 and arm64. The lists contain:
+  - the calls that RunCVM's processes make across RunCVM's configurations, found by tracing the processes;
+  - the calls that the seccomp filter of `virtiofsd` allows, for the `virtiofsd` version that RunCVM builds.
+
+  The tracing can miss a call that a process makes only on a rare path. The profile denies such a call. Report such a failure as a bug.
+- `unconfined`: no seccomp profile.
+
+Under `engine-plus` and `engine`, `--security-opt seccomp=unconfined` and `--privileged` also leave RunCVM's processes with no profile. The engine then gives the container no profile. These options are not supported ways to remove the profile. Their effect on a Container/VM can change in a later version, for example to apply to the VM. A profile of your own (`--security-opt seccomp=<file>`) is not supported. `engine-plus` and `engine` change it, and `minimal` replaces it.
+
+### RUNCVM_CAPS
+
+**`RUNCVM_CAPS=minimal|engine`**
+
+The capabilities of the processes RunCVM runs in the container on the host. RunCVM sets them as the bounding, effective and permitted sets of the container's processes, and `virtiofsd` then drops those it does not keep. The workload, which runs in the VM, keeps its own capabilities under the VM's kernel either way.
+
+The processes `docker exec` starts in the container, which relay each command to the VM, hold the `minimal` capabilities whatever `RUNCVM_CAPS` is, and whatever the exec was given.
+
+- `minimal` (the default): exactly those RunCVM's processes need, whatever the container was given (`--cap-add`, `--cap-drop`, `--privileged` or `--security-opt=no-new-privileges`), with the inheritable and ambient sets empty:
+  - `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_FSETID`, `CAP_MKNOD`, `CAP_SETFCAP`, `CAP_SETGID`, `CAP_SETUID` and `CAP_SYS_CHROOT`, for `virtiofsd`, which serves the VM's file operations from a chroot sandbox;
+  - `CAP_NET_ADMIN`, for the container's network configuration and QEMU's tap devices;
+  - `CAP_NET_BIND_SERVICE`, for `dnsmasq`'s port 53.
+- `engine`: Docker's default capabilities and `CAP_NET_ADMIN`, added to those the container was given.
+
+[`RUNCVM_SYS_ADMIN=1`](#runcvm_sys_admin) adds `CAP_SYS_ADMIN`, whichever mode is chosen.
+
 ### RUNCVM_SYS_ADMIN
 
 **`RUNCVM_SYS_ADMIN=1`**
 
-By default, `virtiofsd` is not launched with `--modcaps=+sys_admin` (and containers are not granted `CAP_SYS_ADMIN`). Use this option if you need to change this.
+By default, the processes RunCVM runs in the container on the host (QEMU, `virtiofsd`, `dnsmasq`, `mke2fs` and RunCVM's scripts) lack `CAP_SYS_ADMIN`; the workload, as root under the VM's own kernel, has it there either way. This option gives those processes `CAP_SYS_ADMIN`, whether [`RUNCVM_CAPS`](#runcvm_caps) is `minimal` or `engine`, and launches `virtiofsd` with `--modcaps=+sys_admin`. `virtiofsd` can then read and write `trusted.*` extended attributes on the container's files, so the VM can use them, and overlay filesystems that depend on them, on its root filesystem and volumes. [`RUNCVM_DISKS`](#runcvm_disks) can also copy them onto the disks it prepopulates. The capability goes to all of those processes, not to `virtiofsd` and `mke2fs` alone. The seccomp profile limits what the capability can do. Under the default [`RUNCVM_SECCOMP=engine-plus`](#runcvm_seccomp), as under `minimal`, those processes cannot mount filesystems or create or enter namespaces. This is true under Docker and under Podman.
 
 ### RUNCVM_KERNEL_MOUNT_LIB_MODULES
 
@@ -1241,6 +1347,16 @@ With `--cpus` equal to the host's CPU count (or more), and any headroom but `0`,
 - `0` (the default): a file in the container's `/dev/shm`, whose pages are allocated as the VM first uses them, unless preallocated (see [`RUNCVM_QEMU_MEM_PREALLOC`](#runcvm_qemu_mem_prealloc)).
 - `1`: the host's pool of hugepages (e.g. 2 MB each), which can improve performance in some scenarios, and makes the VM much faster to start under nested virtualisation, e.g. on macOS (see [macOS on Apple Silicon](#macos-on-apple-silicon)). The pool must be reserved in advance with the host's `vm.nr_hugepages` sysctl, and have enough pages available (free and not reserved by another Container/VM) for the VM's memory (512 MB by default, or as given by `--memory`), or the Container/VM fails to start. The pool's memory is set aside for hugepages alone, whether used or not.
 - `auto`: hugepages where the host's pool has enough pages available for the VM's memory (free and not reserved by another Container/VM), and `/dev/shm` otherwise, noting on the container's standard error where a pool exists but has too few pages available. Should other Container/VMs take the available pages between that check and QEMU starting, the Container/VM fails to start, as with `1`.
+
+The kernel reserves each hugepage as a physically contiguous block of RAM. Where a running host's free memory is fragmented, `sysctl vm.nr_hugepages=<n>` reserves fewer pages than asked, without an error, and a Container/VM then fails to start for want of them (QEMU reports `unable to map backing store for guest RAM: Out of memory`). Check `HugePages_Total` and `HugePages_Free` in `/proc/meminfo` after setting it. Reserving the pool at boot, before memory fragments, is the most reliable: e.g. `vm.nr_hugepages=<n>` in a file in `/etc/sysctl.d/`, or `hugepages=<n>` on the kernel's command line. On a running host, freeing the page cache and compacting memory first usually lets the whole pool be reserved:
+
+```console
+sync
+echo 3 | sudo tee /proc/sys/vm/drop_caches     # free the page cache and slab caches
+echo 1 | sudo tee /proc/sys/vm/compact_memory  # gather free memory into contiguous blocks
+sudo sysctl vm.nr_hugepages=<n>
+grep -E 'HugePages_(Total|Free)' /proc/meminfo
+```
 
 ### RUNCVM_QEMU_MEM_PREALLOC
 
@@ -1389,6 +1505,25 @@ What happens to the VM's disks as it powers off, whether they are synced and unm
 
 To stop a Container/VM without a clean shutdown, e.g. one whose disks are thrown away, use `docker stop -t 0`, `docker kill` or `docker rm -f`.
 
+## Host settings
+
+Host settings apply to every Container/VM on the host. No container can override them. They are in `/etc/default/runcvm`:
+
+- Each setting is a `NAME=VALUE` line. Where a name is set more than once, the last line counts.
+- RunCVM ignores other lines, such as blank lines and comments that start with `#`.
+- RunCVM reads the file but never runs it as a script, so quotes are part of a value: write `RUNCVM_EXEC_PASSTHROUGH=1`, not `RUNCVM_EXEC_PASSTHROUGH="1"`.
+- RunCVM reads the file each time it needs a setting, so it is not necessary to restart Docker or Podman after a change.
+
+`/opt/runcvm/etc/default/runcvm.example` shows the format and every setting. To use it, copy it to `/etc/default/runcvm` and remove `#` from the settings to set.
+
+### RUNCVM_EXEC_PASSTHROUGH
+
+**`RUNCVM_EXEC_PASSTHROUGH=0|1`**
+
+`1` enables `docker exec <container> --- <command>`, which runs `<command>` in the container on the host, alongside QEMU and `virtiofsd`, rather than in the VM. It is for debugging and diagnostics. The default is `0`, with which such an exec fails with an error. With any other value, such an exec fails with an error that says the value is invalid.
+
+The command runs as `docker exec` would run it in a standard container, with the capabilities the engine gives the exec (e.g. all of them with `docker exec --privileged`). It is outside the VM's isolation. So, where this setting is `1`, anyone who can `docker exec` into a Container/VM (or `kubectl exec` into its pod) can reach QEMU, `virtiofsd` and the VM's disks.
+
 ## Upgrading
 
 To upgrade, follow this procedure:
@@ -1415,6 +1550,8 @@ The build records its version and the commit it was built from: in the image's `
 To publish the build, add `--push`, which after a successful build pushes each tag to Docker Hub (`newsnowlabs/runcvm:<tag>`), then copies it to GitHub's container registry (`ghcr.io/newsnowlabs/runcvm:<tag>`) with `docker buildx imagetools create`, giving the copy's index the image's `org.opencontainers.image.*` labels (its source repository, description and licence) as annotations, which GitHub uses to link the package on ghcr.io to this repository; `--push=dockerhub` pushes to Docker Hub only. Both need `docker login` to the registries concerned, and `--push` (with `all`) needs Docker's [containerd image store](https://docs.docker.com/engine/storage/containerd/) (the default for new installations of Docker Engine 29 and later): with Docker's classic store, the copy on ghcr.io would be a Docker manifest list, which cannot carry annotations, so the script stops before building. `./build/build.sh --help` lists the options.
 
 The Alpine build stages fetch Alpine's package build recipes (aports) from `gitlab.alpinelinux.org`. Where that is unreachable, as from GitHub-hosted runners, give its GitHub mirror and Alpine's distfiles mirror as build arguments: `./build/build.sh -- --build-arg APORTS_URL=https://github.com/alpinelinux/aports.git --build-arg ALPINE_DISTFILES_MIRROR=https://distfiles.alpinelinux.org/distfiles`. RunCVM's CI (`.github/workflows/ci.yml`) builds this way.
+
+The build downloads e2fsprogs's source from kernel.org's content delivery network, `https://cdn.kernel.org`. The build argument `KERNEL_ORG_MIRROR` names another kernel.org site to download it from, e.g. kernel.org's mirror network: `./build/build.sh -- --build-arg KERNEL_ORG_MIRROR=https://mirrors.edge.kernel.org`. The download is checked against its SHA-256, whichever site serves it.
 
 To install a build tagged other than `latest`, name it in `REPO` when running the installation script, e.g. `sudo REPO=newsnowlabs/runcvm:dev ./runcvm-scripts/runcvm-install-runtime.sh`.
 
@@ -1455,10 +1592,14 @@ In more detail, the RunCVM runtime `create` process:
       - Add a bind mount to `/vm/lib/modules/<version>` for the kernel's modules
       - Set container env vars `RUNCVM_KERNEL_PATH`, `RUNCVM_KERNEL_INITRAMFS_PATH` and `RUNCVM_KERNEL_ROOT`
    - Add device mounts for `/dev/kvm` and `/dev/net/tun`.
-   - Set the seccomp profile to 'unconfined'.
+   - Set the container's seccomp profile from `RUNCVM_SECCOMP`:
+      - With `unconfined`, remove the profile.
+      - With `engine-plus` or `engine`, or with `RUNCVM_SECCOMP` unset, if the container has a profile, add RunCVM's further calls to it. These are the calls that RunCVM's processes need and that the engine's default may not allow: `chroot`, and io_uring's calls for a Container/VM with disks if `RUNCVM_DISK_AIO` is not `native` or `threads`.
+      - With `engine-plus`, or with `RUNCVM_SECCOMP` unset, also remove the calls listed in `scripts/seccomp/engine-plus-deny`. Allow `clone` only without namespace flags, and make `clone3` fail with `ENOSYS`.
+      - With `minimal`, replace the profile with RunCVM's own, `scripts/seccomp/profile.json`. The image build makes it for its architecture. It allows the system calls listed in `scripts/seccomp/<arch>` and `scripts/seccomp/virtiofsd`, and io_uring's calls as above. It denies any other call with `EPERM`. For a system call that is newer than all the calls that the profile names, runc returns `ENOSYS`.
    - Set `/dev/shm` to the size desired for the VM's memory, set `RUNCVM_MEM_SIZE` env var accordingly, and set the container memory limit to the size plus 256Mb (a contingency for QEMU itself, along with virtiofsd, dnsmasq and other container contents)
-   - Add necessary capabilities, if not already present (`NET_ADMIN`, `NET_RAW`, `MKNOD`, `AUDIT_WRITE`).
-   - Only if requested by `--env=SYS_ADMIN=1`, add the `SYS_ADMIN` capability.
+   - Give the container exactly the capabilities RunCVM's own processes need, whatever it was given (see [Security](#features-and-limitations)), with empty inheritable and ambient sets; or, with `RUNCVM_CAPS=engine`, add Docker's default capabilities and `NET_ADMIN` to those it was given.
+   - Only if requested by `--env=RUNCVM_SYS_ADMIN=1`, add the `SYS_ADMIN` capability.
    - Pass the container's environment variables (as given by Docker or Podman) to `runcvm-ctr-entrypoint` as arguments: a count, then one `NAME=VALUE` argument per variable, ahead of the original entrypoint and command line. Then reduce the container's environment to RunCVM's own: its `RUNCVM_*` variables, `TERM` (if set), a `PATH` of RunCVM's own tool directories, and `HOME=/.runcvm`. So RunCVM's scripts and tools are unaffected by the workload's environment (e.g. `LD_LIBRARY_PATH`, `BASH_ENV`, `UID`), which only the workload receives.
 - Executes the standard container runtime `runc` with the modified `config.json`.
 
@@ -1468,7 +1609,7 @@ The `runcvm-ctr-entrypoint`:
 - Creates a bridge (acting as a hub) for each container network interface, to join that interface to a VM tap network interface.
 - Launches `virtiofsd` to serve the container's root filesystem.
 - Configures `/etc/resolv.conf` in the container.
-- Launches `dnsmasq`. Where the container's DNS server is Docker's embedded one (`127.0.0.11`, on user-defined networks), which only the container can reach, it rewrites that server in `/vm/etc/resolv.conf` to RunCVM's DNS address (`RUNCVM_DNS_IP`, by default `169.254.53.53`), which `dnsmasq` answers, forwarding the VM's DNS requests to Docker's DNS. Elsewhere (e.g. on the default bridge network), the VM uses the container's DNS servers directly.
+- Where the container's DNS server is Docker's embedded one (`127.0.0.11`, on user-defined networks), which only the container can reach, rewrites that server in `/vm/etc/resolv.conf` to RunCVM's DNS address (`RUNCVM_DNS_IP`, by default `169.254.53.53`), and launches `dnsmasq`, which answers it, forwarding the VM's DNS requests to Docker's DNS. Elsewhere (e.g. on Docker's default bridge network, or under Podman, whose DNS server the VM can reach), the VM uses the container's DNS servers directly, and no `dnsmasq` runs.
 - Adds container firewall rules (with `nft`) for the traffic between the VM and RunCVM's own services in the container: replies to `docker exec`'s connections to the VM; the VM's UDP DNS requests to `dnsmasq`, where `dnsmasq` is its DNS server; and, in VNC display mode, connections to QEMU's VNC server. Such traffic crosses the container's bridge addressed to the VM, or to the Docker network's gateway, so rules in the bridge's prerouting hook readdress it to the container, by its arrival interface, addresses and ports, and `nat` rules hand it to the service. The rules match the VM's traffic to RunCVM's DNS address only from TCP port 22222 (dropbear's) and to UDP port 53; the VM's other traffic passes through the bridge unchanged. An `arp` rule sends the container's own ARP requests, which would name the bridge's private address as sender, as ARP probes, with sender address `0.0.0.0`: Linux answers those without validating the sender, so strict reverse-path filtering (`rp_filter=1`) on the host's bridge does not affect the reply, and RunCVM needs no particular `rp_filter` setting on the host.
 - Execs RunCVM's own `runcvm-init` init process to supervise `runcvm-ctr-qemu` to launch the VM.
 
@@ -1585,7 +1726,7 @@ Tests boot images by tag, and Docker pulls an image only when the host has no co
    ```console
    sudo sh -c 'jq "del(.runtimes.runcvm)" /etc/docker/daemon.json >/etc/docker/daemon.json.new && mv /etc/docker/daemon.json.new /etc/docker/daemon.json'
    ```
-   For Podman, remove the `runcvm` line from `/etc/containers/containers.conf`.
+   For Podman, remove `/etc/containers/containers.conf.d/runcvm.conf`. If you added the `runcvm` entry to `/etc/containers/containers.conf` by hand, remove it from that file.
 3. Remove the RunCVM software package:
    ```console
    sudo rm -rf /opt/runcvm

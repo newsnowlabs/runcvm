@@ -21,6 +21,7 @@ Usage, in a test directory's executable 'test' file:
 
 import atexit
 import concurrent.futures
+import json
 import os
 import re
 import subprocess
@@ -32,6 +33,11 @@ RUN_ID = os.environ.get("RUNCVM_TEST_RUN_ID") or "manual-%d" % os.getpid()
 TEST_NAME = os.environ.get("RUNCVM_TEST_NAME") or os.path.basename(os.getcwd())
 RUNTIME = os.environ.get("RUNTIME") or "runcvm"
 MOCK = os.environ.get("RUNCVM_TEST_MOCK") == "1"
+# The container engine whose CLI the tests' docker commands run (see tests/run --engine)
+ENGINE = os.environ.get("RUNCVM_TEST_ENGINE") or "docker"
+# The exit statuses with which 'docker run' reports that the OCI runtime failed to create the
+# container: Docker's 125; Podman's 126, or 127 where the runtime's error names a missing file
+RUNTIME_ERROR = (126, 127) if ENGINE == "podman" else (125,)
 ACCEL = os.environ.get("RUNCVM_TEST_ACCEL") or None
 # Whether to run checks that launch Container/VMs explicitly under software emulation (TCG),
 # which are slow on a host with KVM: as RUNCVM_TEST_TCG_CASES says (see tests/run), or, where
@@ -198,16 +204,65 @@ def parallel(func, items, jobs=None, remove=False):
         return list(pool.map(call, items))
 
 
+# Substrings of a failed 'docker pull' (or 'docker run' with a lazy pull) that mark the failure as
+# the registry being unreachable or erroring, rather than the image being absent or the daemon
+# rejecting it. A test treats these as a reason to skip, not to fail, since they say nothing about
+# RunCVM: a public registry's 5xx, a rate limit, or a network fault is not a defect under test.
+# Matched case-insensitively. The list is deliberately a whitelist of transport/availability
+# symptoms: 'manifest unknown', 'not found', 'unauthorized', 'denied' and the like are real errors
+# a test must still surface, so they are absent and stay failures.
+REGISTRY_UNAVAILABLE_SIGNATURES = (
+    "received unexpected http status: 5",   # 5xx from the registry (e.g. 500, 502, 503, 504)
+    "500 internal server error",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway time",
+    "download failed after attempts=",       # the daemon retried a blob and gave up
+    "error pulling image configuration",     # the config blob could not be fetched
+    "toomanyrequests",                       # a registry rate limit (e.g. Docker Hub)
+    "too many requests",
+    "tls handshake timeout",
+    "i/o timeout",
+    "context deadline exceeded",
+    "client.timeout exceeded",
+    "connection refused",
+    "connection reset by peer",
+    "no route to host",
+    "network is unreachable",
+    "temporary failure in name resolution",
+    "server misbehaving",
+    "unexpected eof",
+)
+
+
+def registry_unavailable(output):
+    """Whether 'output' (a docker command's combined output) shows that an image could not be
+    pulled because the registry was unreachable or erroring, as opposed to the image being absent
+    or rejected. Lets a test skip, rather than fail, a case lost to a transient registry fault."""
+    if not output:
+        return False
+    low = output.lower()
+    return any(sig in low for sig in REGISTRY_UNAVAILABLE_SIGNATURES)
+
+
 def pull_images(images):
     """With --pull (RUNCVM_TEST_PULL=1), pull each image, recording a check for each, so that the
     test boots what each tag points to upstream now; otherwise do nothing, as docker pulls an image
-    the host lacks when it is first used. Returns False if any pull failed."""
+    the host lacks when it is first used. A pull that fails only because the registry is unavailable
+    (see registry_unavailable) is recorded as a skip, not a failure. Returns False if any pull
+    failed for another reason."""
     if not PULL:
         return True
     images = list(dict.fromkeys(images))
     ok = True
     for image, r in zip(images, parallel(lambda i: docker("pull", "-q", i, timeout=600), images)):
-        if not check("pulled %s" % image, 0, r.returncode):
+        if r.returncode == 0:
+            check("pulled %s" % image, 0, r.returncode)
+        elif registry_unavailable(r.stdout):
+            skip_check("pulled %s" % image, "registry unavailable")
+            log(r.stdout)
+        else:
+            check("pulled %s" % image, 0, r.returncode)
             log(r.stdout)
             ok = False
     return ok
@@ -240,6 +295,14 @@ def check(desc, expected, actual):
     record_result("FAIL", desc)
     errors += 1
     return False
+
+
+def skip_check(desc, reason):
+    """Record one sub-result as skipped (not passed, not failed, not counted as an error), e.g. a
+    case lost to a transient registry fault (see registry_unavailable). Unlike skip(), this skips
+    the single check named by 'desc', not the whole test, so a test's other cases still run."""
+    log("%s: SKIP (%s)" % (desc, reason))
+    record_result("SKIP", desc)
 
 
 def check_cmd(desc, cmd):
@@ -301,6 +364,64 @@ def volume_read(volume, path):
     r = docker("run", "--rm", "--runtime=runc", "--network=none", *labels(), "-v", "%s:/v:ro" % volume,
                "alpine", "cat", "/v/%s" % path)
     return r.stdout if r.returncode == 0 else None
+
+
+def host_processes(name):
+    """The processes of container NAME, as [(pid, args)], each by its PID on the host, as
+    proc_status and /proc read it; [] if they could not be listed. Docker's 'top' gives host PIDs,
+    Podman's those in the container's own PID namespace unless asked for 'hpid'."""
+    r = docker("top", name, *(["hpid", "args"] if ENGINE == "podman" else ["-eo", "pid,args"]))
+    if r.returncode != 0:
+        return []
+    procs = []
+    for line in r.stdout.splitlines()[1:]:
+        pid, _, args = line.strip().partition(" ")
+        if pid.isdigit():
+            procs.append((pid, args.strip()))
+    return procs
+
+
+def proc_status(pid):
+    """The fields of /proc/PID/status on the host, as {name: value string}; {} if unreadable."""
+    fields = {}
+    try:
+        with open("/proc/%s/status" % pid) as f:
+            for line in f:
+                key, sep, value = line.partition(":")
+                if sep:
+                    fields[key] = value.strip()
+    except OSError:
+        pass
+    return fields
+
+
+def bundle_config(name):
+    """The OCI configuration (config.json) of container NAME's bundle, as a dict, or None if it
+    could not be read. It is read, as root, through a short-lived standard (runc) container with
+    the host's process namespace: under Docker, from containerd's state (where Docker uses a system
+    containerd, or runs its own); under Podman, from the path Podman gives, in its storage."""
+    if ENGINE == "podman":
+        r = docker("inspect", "-f", "{{.OCIConfigPath}}", name)
+        path = r.stdout.strip()
+        if r.returncode != 0 or not re.fullmatch(r"/[^\n]*/config\.json", path):
+            return None
+        paths = ["/proc/1/root" + path]
+    else:
+        r = docker("inspect", "-f", "{{.Id}}", name)
+        cid = r.stdout.strip()
+        if r.returncode != 0 or not re.fullmatch(r"[0-9a-f]{64}", cid):
+            return None
+        paths = ["/proc/1/root/run/containerd/io.containerd.runtime.v2.task/moby/%s/config.json" % cid,
+                 "/proc/1/root/run/docker/containerd/daemon/io.containerd.runtime.v2.task/moby/%s/config.json" % cid]
+    r = docker("run", "--rm", "--name", unique("bundle-" + name), *labels(), "--runtime=runc",
+               "--privileged", "--pid=host", "alpine", "sh", "-c",
+               'for f in "$@"; do [ -f "$f" ] && exec cat "$f"; done; exit 1', "sh", *paths)
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return None
 
 
 def _register(kind, name):
