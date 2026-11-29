@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 RUN_ID = os.environ.get("RUNCVM_TEST_RUN_ID") or "manual-%d" % os.getpid()
 TEST_NAME = os.environ.get("RUNCVM_TEST_NAME") or os.path.basename(os.getcwd())
@@ -187,6 +188,12 @@ def parallel(func, items, jobs=None, remove=False):
     cleanup_container and cleanup_volume (in its own thread) are removed as
     soon as it returns, so that no more than 'jobs' of the cases' Container/VMs
     run at once. Its result must then hold all that the checks need.
+
+    Every call runs to its end, even if another raises. If any call raises, parallel() logs the
+    item and the exception's traceback for each such call, and records a failed check that
+    names the item, after all the calls have ended. Then it raises the first such call's
+    exception, which ends the test. A test that must make its checks for the other items as well
+    catches the exception in func, and returns a result that the checks can see as a failure.
     """
     jobs = jobs or int(os.environ.get("RUNCVM_TEST_JOBS") or 3)
 
@@ -201,7 +208,16 @@ def parallel(func, items, jobs=None, remove=False):
             _call.cleanups = None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        return list(pool.map(call, items))
+        futures = [pool.submit(call, item) for item in items]
+    failed = [(item, f.exception()) for item, f in zip(items, futures) if f.exception() is not None]
+    for item, e in failed:
+        name = repr(item) if len(repr(item)) <= 80 else repr(item)[:77] + "..."
+        log("parallel: the call for %s raised:\n%s"
+            % (name, "".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip()))
+        check("parallel: the call for %s returns" % name, "a result", "%s: %s" % (type(e).__name__, e))
+    if failed:
+        raise failed[0][1]
+    return [f.result() for f in futures]
 
 
 # Substrings of a failed 'docker pull' (or 'docker run' with a lazy pull) that mark the failure as

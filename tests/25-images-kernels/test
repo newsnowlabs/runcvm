@@ -127,9 +127,20 @@ FALLBACK_CASES = {"image-archlinux", "image-ghcr.io-newsnowlabs-runcvm-images-mi
 
 
 def run(args):
+    """Boot one case's Container/VM. A case that takes longer than TIMEOUT gets exit status 124,
+    with the output so far, so that its checks fail and the other cases' checks still run. Its
+    Container/VM is then removed."""
     name, opts, image_cmd = args
-    return t.docker("run", "--rm", "--name", t.unique(name), *t.labels(), "--runtime=" + t.RUNTIME,
-                    *t.vm_opts(), *opts, *image_cmd, timeout=TIMEOUT)
+    try:
+        return t.docker("run", "--rm", "--name", t.unique(name), *t.labels(), "--runtime=" + t.RUNTIME,
+                        *t.vm_opts(), *opts, *image_cmd, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or ""
+        if isinstance(out, bytes):
+            out = out.decode(errors="replace")
+        # The engine keeps the Container/VM after its CLI is stopped.
+        t.docker("rm", "-f", t.unique(name))
+        return subprocess.CompletedProcess(e.cmd, 124, "timed out after %ds; output so far:\n%s" % (TIMEOUT, out))
 
 
 RUNS = [(c[0], c[1], c[2]) for c in CASES] + [
