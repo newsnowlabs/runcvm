@@ -1006,38 +1006,44 @@ almalinux|fedora|ol) RUNCVM_KERNEL_OS_KERNEL_PATH="/boot/vmlinuz"
   # are allowed only where the container has disks (RUNCVM_DISKS) and RUNCVM_DISK_AIO does not
   # choose native or threads, the modes that do without io_uring (see disk_choose_aio in
   # runcvm-ctr-qemu); QEMU also tries io_uring for its event loop, and without it uses epoll.
-  # - engine-plus (the default): the engine's profile, with the calls RunCVM's processes need
-  #   beyond it allowed, as under engine (below), and narrowed to deny what they never need:
-  #   - the calls listed in scripts/seccomp/engine-plus-deny (mounts, namespaces, keyrings, other
-  #     processes' memory, the host's kernel and more) are taken out of every rule that allows
-  #     them, whatever the rule's conditions, so that they fail with the profile's default action;
-  #   - clone and clone3 are taken out of every rule, and RunCVM's own rules allow clone only
-  #     without the flags that create namespaces, and make clone3, whose flags a filter cannot
-  #     inspect, fail with ENOSYS, so that its callers use clone: as minimal's profile does, and
-  #     Docker's for a container without CAP_SYS_ADMIN. With unshare and setns denied, no process
-  #     can then create or enter namespaces.
-  #   Rules left naming no call are dropped. The image build writes the list and the clone rules
-  #   to scripts/seccomp/engine-plus.json (build-utils/make-seccomp-profile.sh), and fails if the
-  #   list names a call in scripts/seccomp/<arch> or scripts/seccomp/virtiofsd.
-  # - engine: the engine's profile, with the calls RunCVM's processes need beyond its default also
-  #   allowed: io_uring's (as above), and chroot (for virtiofsd's --sandbox=chroot, which the
-  #   default profile allows only with CAP_SYS_CHROOT). The engine resolves its profile against the
-  #   capabilities given to docker run or podman run, not those the runtime gives RunCVM's processes
-  #   (below), so these calls must be allowed here, not left to a capability. They are also taken
-  #   out of the profile's rules that deny them (Podman's profile denies chroot without
-  #   CAP_SYS_CHROOT), as a rule naming a call takes precedence over a later one.
+  # - engine-plus (the default): the engine's profile, with the calls that RunCVM's processes need
+  #   beyond it allowed, as under engine (below). It is then narrowed to deny the calls that those
+  #   processes never make:
+  #   - RunCVM takes each call listed in scripts/seccomp/engine-plus-deny out of every rule that
+  #     allows it, whatever the rule's conditions. The call then fails with the profile's default
+  #     action. The list covers mounts, namespaces, keyrings, other processes' memory, the host's
+  #     kernel and more.
+  #   - RunCVM takes clone and clone3 out of every rule. RunCVM's own rules then allow clone only
+  #     without the flags that create namespaces. A filter cannot inspect the flags of clone3, so
+  #     RunCVM's rules make clone3 fail with ENOSYS, and its callers use clone. minimal's profile
+  #     does the same, and so does Docker's for a container without CAP_SYS_ADMIN.
+  #   - With unshare and setns also denied, no process can create or enter namespaces.
+  #   RunCVM drops the rules that then name no call. The image build writes the list and the
+  #   clone rules to scripts/seccomp/engine-plus.json (build-utils/make-seccomp-profile.sh). The
+  #   build fails if the list names a call in scripts/seccomp/<arch> or scripts/seccomp/virtiofsd.
+  # - engine: the engine's profile, with the calls that RunCVM's processes need beyond its default
+  #   also allowed:
+  #   - io_uring's calls, as above;
+  #   - chroot, for virtiofsd's --sandbox=chroot. The default profile allows chroot only with
+  #     CAP_SYS_CHROOT.
+  #   The engine sets its profile from the capabilities given to docker run or podman run. It does
+  #   not use the capabilities that the runtime gives RunCVM's processes (below). So these calls
+  #   must be allowed here, and a capability cannot allow them. RunCVM also takes them out of the
+  #   profile's rules that deny them, because a rule that names a call takes precedence over a
+  #   later one. For example, Podman's profile denies chroot without CAP_SYS_CHROOT.
   # - minimal: RunCVM's own profile, scripts/seccomp/profile.json, in place of the one Docker or
   #   Podman resolved into the bundle, with io_uring's calls as above. It allows only the calls
   #   listed for the host's architecture in scripts/seccomp/<arch> and, for virtiofsd, in
   #   scripts/seccomp/virtiofsd, and denies any other with EPERM, as the engines' default profiles
   #   do. The image build writes it from those lists (build-utils/make-seccomp-profile.sh).
   # - unconfined: no profile, leaving RunCVM's processes unfiltered.
-  # Under engine-plus and engine, a bundle the engine left with no profile (docker run
-  # --security-opt seccomp=unconfined, or --privileged) is left unconfined, but that is not a
-  # supported way to run them so: these options are reserved to apply, in future, to the VM rather
-  # than to RunCVM's processes. 'minimal' gives every bundle RunCVM's profile, whether or not the
-  # engine gave it one. A profile of the user's own (--security-opt seccomp=<file>) is unsupported:
-  # 'minimal' replaces it, and 'engine-plus' and 'engine' change it.
+  # Under engine-plus and engine, a bundle that the engine gave no profile stays unconfined. The
+  # engine gives no profile with docker run --security-opt seccomp=unconfined or --privileged.
+  # These options are not a supported way to remove the filter: they are reserved to apply, in
+  # future, to the VM, not to RunCVM's processes. Under minimal, every bundle gets RunCVM's profile,
+  # whether or not the engine gave it one. A profile of the user's own
+  # (--security-opt seccomp=<file>) is not supported. minimal replaces it, and engine-plus and
+  # engine change it.
   RUNCVM_SECCOMP="$(get_config_env 'RUNCVM_SECCOMP')"
   [ -z "$RUNCVM_SECCOMP" ] || config_env_is RUNCVM_SECCOMP "$RUNCVM_SECCOMP" ||
     error "RUNCVM_SECCOMP invalid (should be engine-plus, engine, minimal or unconfined)"

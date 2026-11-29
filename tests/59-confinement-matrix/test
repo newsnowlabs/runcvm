@@ -12,16 +12,20 @@ with the engine's defaults, and with --cap-drop=ALL and
   back;
 - makes, through virtiofsd, file operations needing its capabilities in the
   VM's root filesystem (chown, chmod with the setuid bit, mknod);
-- has its container's init, on the host, seccomp-filtered (Seccomp: 2) unless
-  RUNCVM_SECCOMP=unconfined (Seccomp: 0), under the profile RUNCVM_SECCOMP
-  chooses, read from the container's bundle: RunCVM's own three rules for
-  minimal; the engine's, allowing none of the calls engine-plus denies, with
-  the clone rules and RunCVM's further calls last, for engine-plus or unset;
-  the engine's with RunCVM's further calls last for engine; and none for
-  unconfined; with the capabilities RUNCVM_CAPS
-  gives: exactly RunCVM's own set for minimal or unset, and Docker's default
-  capabilities with CAP_NET_ADMIN, added to the container's, for engine;
-  and with no_new_privs (NoNewPrivs: 1).
+- has its container's init, on the host, seccomp-filtered (Seccomp: 2), or
+  not filtered (Seccomp: 0) with RUNCVM_SECCOMP=unconfined;
+- has the profile that RUNCVM_SECCOMP chooses, read from the container's
+  bundle:
+  - minimal: RunCVM's own three rules;
+  - engine-plus, or unset: the engine's rules, allowing none of the calls that
+    engine-plus denies, with the clone rules and RunCVM's further calls last;
+  - engine: the engine's rules, with RunCVM's further calls last;
+  - unconfined: no profile;
+- has the capabilities that RUNCVM_CAPS gives:
+  - minimal, or unset: exactly RunCVM's own set;
+  - engine: Docker's default capabilities and CAP_NET_ADMIN, added to the
+    container's;
+- runs with no_new_privs (NoNewPrivs: 1).
 """
 
 import itertools
