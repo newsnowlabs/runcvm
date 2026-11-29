@@ -1344,7 +1344,7 @@ disk_add_device() {
 
 do_networks() {
   local id=0 ifpath if mac vhost
-  local DOCKER_IF DOCKER_IF_MAC DOCKER_IF_MTU DOCKER_IF_IP DOCKER_IF_IP_NETPREFIX DOCKER_IF_IP_GW
+  local DOCKER_IF DOCKER_IF_MAC DOCKER_IF_MTU DOCKER_IF_IP DOCKER_IF_IP_NETPREFIX DOCKER_IF_IP_GW DOCKER_IF_VM_MAC
 
   HAS_IPV6=0
 
@@ -1362,7 +1362,9 @@ do_networks() {
       HAS_IPV6=1
     fi
 
-    mac=$(busybox sed -r 's/^..:..:../52:54:00/' <<<$DOCKER_IF_MAC)
+    # The VM NIC's MAC, as the entrypoint chose it per interface (the macvlan interface's own MAC
+    # on a macvlan network, else a locally administered 52:54:00 MAC derived from Docker's).
+    mac="$DOCKER_IF_VM_MAC"
 
     if [ "$RUNCVM_QEMU_NET_VHOST" = "1" ]; then
       vhost="on"

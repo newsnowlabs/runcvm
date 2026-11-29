@@ -438,6 +438,36 @@ class RunnerTests(unittest.TestCase):
         finally:
             ft.cleanup()
 
+    def test_parallel_raises(self):
+        ft = FakeTests()
+        try:
+            ft.add("q-parallel-raises", PY_PREAMBLE + textwrap.dedent("""\
+                import time
+                ended = []
+
+                def case(i):
+                    if i == 2:
+                        raise ValueError("case two")
+                    time.sleep(1)
+                    ended.append(i)
+                    return i
+
+                try:
+                    t.parallel(case, [1, 2, 3], jobs=3)
+                except ValueError as e:
+                    print("raised: %s" % e)
+                print("ended: %s" % sorted(ended))
+                """))
+            r = ft.run("q-parallel-raises", "--verbose")
+            self.assertIn("parallel: the call for 2 raised:", r.out)
+            self.assertIn("ValueError: case two", r.out)
+            self.assertIn("parallel: the call for 2 returns: expected 'a result', but got 'ValueError: case two' - FAIL", r.out)
+            # The other calls run to their end before parallel() raises.
+            self.assertIn("raised: case two", r.out)
+            self.assertIn("ended: [1, 3]", r.out)
+        finally:
+            ft.cleanup()
+
     def test_exec_deadline(self):
         ft = FakeTests()
         try:

@@ -1,0 +1,39 @@
+#!/bin/bash
+# Logs the engines that CI uses in to Docker Hub, so that their pulls count against the account's
+# rate limit, not the much lower limit for anonymous pulls from the host's address.
+#
+# Usage: .github/dockerhub-login [podman-command...] <token
+#
+# It logs in Docker, as the user that runs this script, and each Podman command given, as root
+# through sudo, as the integration tests run Podman. Every Podman installation on a host reads
+# root's one authentication file, so logging in any one of them logs in all.
+#
+# The user name is DOCKERHUB_USERNAME. The access token comes on stdin, so that it is on no
+# command line. Without a user name or a token, it logs in nothing, and pulls stay anonymous:
+# GitHub gives no secrets to a pull request from a fork.
+#
+# It exits non-zero if a login fails. The caller then continues with that engine's pulls
+# anonymous.
+
+token=$(cat)
+if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$token" ]; then
+  echo "No Docker Hub credentials: pulls are anonymous"
+  exit 0
+fi
+
+status=0
+if printf '%s\n' "$token" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin docker.io >/dev/null 2>&1; then
+  echo "Docker: logged in to Docker Hub"
+else
+  echo "Docker: login to Docker Hub failed"
+  status=1
+fi
+for podman in "$@"; do
+  if printf '%s\n' "$token" | sudo -n "$podman" login -u "$DOCKERHUB_USERNAME" --password-stdin docker.io >/dev/null 2>&1; then
+    echo "$podman: logged in to Docker Hub"
+  else
+    echo "$podman: login to Docker Hub failed"
+    status=1
+  fi
+done
+exit $status

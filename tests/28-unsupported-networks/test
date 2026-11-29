@@ -8,9 +8,10 @@
   Docker's runtime-error exit status 125 (Podman's 126 or 127), and the
   host's interfaces and routes are unchanged (other than the engine's own,
   which concurrent runs add and remove).
-- --network=none, or only --internal networks: with no default route, the
-  container-side entrypoint fails with exit status 1 and an explanation,
-  before the VM starts.
+- --network=none: with no network interface, the container-side entrypoint
+  fails with exit status 1 and an explanation, before the VM starts.
+  (--internal networks, which have no default route, are supported: see
+  tests/47-internal-network.)
 
 Run against a RunCVM that does not reject --network=host, the host case
 would itself reconfigure the host's network. That case therefore runs only
@@ -27,7 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import framework as t  # noqa: E402
 
 HOST_MESSAGE = "The host's network namespace (e.g. --network=host) is not supported"
-NO_ROUTE_MESSAGE = "RunCVM: Error: the container has no default route"
+NO_NETWORK_MESSAGE = "RunCVM: Error: the container has no network interface"
 TIMEOUT = 600 if t.ACCEL == "tcg" else 120
 
 
@@ -47,13 +48,7 @@ def check_failure(desc, r, status, message):
     t.check("%s: workload did not run" % desc, False, "workload-ran" in r.stdout)
 
 
-internal = t.unique("internal")
-t.docker("network", "create", *t.labels(), "--internal", internal, check=True)
-t.cleanup_network(internal)
-
-for label, desc, opts in (("none", "--network=none", ["--network=none"]),
-                          ("internal", "--internal network", ["--network", internal])):
-    check_failure(desc, run(label, *opts), 1, NO_ROUTE_MESSAGE)
+check_failure("--network=none", run("none", "--network=none"), 1, NO_NETWORK_MESSAGE)
 
 if t.ENGINE == "podman":
     # Podman's info names only its default OCI runtime; RunCVM is installed in /opt/runcvm.

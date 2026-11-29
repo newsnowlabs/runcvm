@@ -1,3 +1,26 @@
+--- a/src/cli-chansession.c
++++ b/src/cli-chansession.c
+@@ -68,7 +68,19 @@
+ 		cli_ses.retval = buf_getint(ses.payload);
+ 		TRACE(("got exit-status of '%d'", cli_ses.retval))
+ 	} else if (strcmp(type, "exit-signal") == 0) {
+-		TRACE(("got exit-signal, ignoring it"))
++		/* Exit as a shell reports a command killed by a signal: 128 plus
++		 * the signal's number, or 255 for a signal name not in signames. */
++		char *signame = buf_getstring(ses.payload, NULL);
++		int i;
++		cli_ses.retval = 255;
++		for (i = 0; signames[i].name != NULL; i++) {
++			if (strcmp(signames[i].name, signame) == 0) {
++				cli_ses.retval = 128 + signames[i].signal;
++				break;
++			}
++		}
++		TRACE(("got exit-signal '%s', exit status %d", signame, cli_ses.retval))
++		m_free(signame);
+ 	} else {
+ 		TRACE(("unknown request '%s'", type))
+ 		if (wantreply) {
 --- a/src/cli-kex.c
 +++ b/src/cli-kex.c
 @@ -335,7 +335,7 @@ static void checkhostkey(const unsigned char* keyblob, unsigned int keybloblen)

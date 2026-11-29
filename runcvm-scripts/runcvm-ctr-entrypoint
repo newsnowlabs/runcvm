@@ -102,10 +102,17 @@ read -r DOCKER_GW_IF DOCKER_GW_IF_IP < \
   <(ip -json route show | jq -r '.[] | (select(.dst == "default") | [.dev, .gateway]) | @tsv') || true
 # e.g. eth0 172.25.10.1
 
-# The VM's networking, and 'docker exec' (which reaches the VM over it), are configured from the
-# interface holding the default route.
-if [ -z "$DOCKER_GW_IF" ]; then
-  echo "RunCVM: Error: the container has no default route (as with --network=none, or only --internal networks); a RunCVM Container/VM needs a network that provides a default route" >&2
+# The interface whose bridge carries RunCVM's own traffic with the VM ('docker exec', DNS, VNC): the
+# one holding the default route; or, where the container has no default route (as on --internal
+# networks, or a macvlan network created with no gateway), its first interface, as the VM then
+# reaches RunCVM's DNS and exec address on its link, without a gateway (see below).
+DOCKER_SVC_IF="$DOCKER_GW_IF"
+if [ -z "$DOCKER_SVC_IF" ]; then
+  DOCKER_SVC_IF=$(ip -json link show | jq -r '[.[] | select(.ifname != "lo") | .ifname] | first // empty')
+fi
+
+if [ -z "$DOCKER_SVC_IF" ]; then
+  echo "RunCVM: Error: the container has no network interface (as with --network=none); a RunCVM Container/VM needs a network, over which 'docker exec' reaches the VM" >&2
   exit 1
 fi
 
@@ -165,6 +172,32 @@ do
     DOCKER_NET=$(ip_prefix_to_network "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX")/"$DOCKER_IF_IP_NETPREFIX"
   fi
 
+  # Identify the interface's driver, so that a macvlan interface gets the treatment a VM behind a
+  # bridge needs, and an ipvlan interface (which the kernel refuses to enslave to a bridge) is
+  # rejected with a clear message. info_kind is "veth" on Docker's default bridge and user-defined
+  # bridge networks, and empty for a device with no rtnetlink link-info (e.g. a physical NIC); only
+  # "macvlan" and "ipvlan" need special handling, so every other value takes the default path.
+  read -r DOCKER_IF_DRIVER DOCKER_IF_DRIVER_MODE < \
+    <(ip -d -json link show "$if" | jq -r '(.[0].linkinfo // {}) | [.info_kind // "", .info_data.mode // ""] | @tsv') || true
+
+  if [ "$DOCKER_IF_DRIVER" = "ipvlan" ]; then
+    echo "RunCVM: Error: interface '$if' is an ipvlan device (mode ${DOCKER_IF_DRIVER_MODE:-l2}): the kernel does not allow an ipvlan device as a bridge port, so RunCVM cannot bridge it to the VM. ipvlan needs ports-only mode, which is planned for a later release; use a macvlan or bridge network instead." >&2
+    exit 1
+  fi
+
+  # The MAC the VM's NIC uses. On a macvlan network (except passthru mode, which already hands the
+  # VM the parent through a single macvlan), the VM takes the macvlan interface's own MAC, so that
+  # it is a full host on the LAN's layer-2 segment; the container's bridge then carries a separate
+  # locally administered MAC ($BR_MAC). On every other network the VM gets a locally administered
+  # 52:54:00 MAC derived from Docker's, and the bridge keeps the kernel's default MAC.
+  VM_NIC_MAC=$(busybox sed -r 's/^..:..:../52:54:00/' <<<"$DOCKER_IF_MAC")
+  MACVLAN_BRIDGE=0
+  if [ "$DOCKER_IF_DRIVER" = "macvlan" ] && [ "$DOCKER_IF_DRIVER_MODE" != "passthru" ]; then
+    MACVLAN_BRIDGE=1
+    BR_MAC="$VM_NIC_MAC"
+    VM_NIC_MAC="$DOCKER_IF_MAC"
+  fi
+
   # Capture a global IPv6 address for this interface, if any. Absence of a
   # devices6/<if> file for an interface is what signals "no IPv6 on this
   # interface" downstream. Unlike IPv4, no container-side IPv6 address or
@@ -176,15 +209,16 @@ do
   read -r DOCKER_IF6_IP DOCKER_IF6_IP_NETPREFIX < \
     <(ip -N -json addr show "$if" | jq -r '.[0].addr_info[] | select(.family=="inet6" and .scope=="0" and ((.deprecated // false) | not)) | [.local, .prefixlen] | @tsv' | head -n 1) || true
 
-  # Save container network parameters
-  if [ "$if" = "$DOCKER_GW_IF" ]; then
-    printf "%s %s %s %s %s %s\n" \
-      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "$DOCKER_GW_IF_IP" \
+  # Save container network parameters. A gateway of '-' gives the VM no default route through the
+  # interface.
+  if [ "$if" = "$DOCKER_SVC_IF" ]; then
+    printf "%s %s %s %s %s %s %s\n" \
+      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "${DOCKER_GW_IF_IP:--}" "$VM_NIC_MAC" \
       >/.runcvm/network/devices/$if
     ln -s "$if" /.runcvm/network/devices/default
   else
-    printf "%s %s %s %s %s %s\n" \
-      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "-" \
+    printf "%s %s %s %s %s %s %s\n" \
+      "$if" "$DOCKER_IF_MAC" "$DOCKER_IF_MTU" "$DOCKER_IF_IP" "$DOCKER_IF_IP_NETPREFIX" "-" "$VM_NIC_MAC" \
       >/.runcvm/network/devices/$if
   fi
 
@@ -209,7 +243,15 @@ do
 
   # Create the container bridge
   # See https://bugs.launchpad.net/neutron/+bug/1738659
-  ip link add "$QEMU_BRIDGE" type bridge forward_delay 0 ageing 0
+  # On a macvlan network the VM carries the macvlan interface's own MAC, which is also the MAC of
+  # the interface this bridge enslaves, so the bridge gets a separate MAC of its own. It must have
+  # it from creation: a bridge with no MAC set adopts its port's, and derives its IPv6 link-local
+  # address from that MAC when it comes up, which would then duplicate the VM's.
+  if [ "$MACVLAN_BRIDGE" = "1" ]; then
+    ip link add "$QEMU_BRIDGE" address "$BR_MAC" type bridge forward_delay 0 ageing 0
+  else
+    ip link add "$QEMU_BRIDGE" type bridge forward_delay 0 ageing 0
+  fi
 
   # Add the original container interface to the bridge and bring it up.
   ip link set dev "$if" master "$QEMU_BRIDGE"
@@ -221,20 +263,39 @@ do
   # Restore network route via this bridge
   ip route add "$DOCKER_NET" dev "$QEMU_BRIDGE"
 
-  # If this interface is the default gateway interface, perform additional special steps.
-  if [ "$if" = "$DOCKER_GW_IF" ]; then
+  # On a macvlan network, drop the enslaved interface's local forwarding-database entry for the
+  # MAC the VM carries (the untagged entry and the vlan 1 entry, which the one delete removes
+  # together), so that the bridge does not claim that MAC for the container, and the VM's own
+  # frames to the LAN leave through the macvlan rather than being delivered back up to the
+  # container.
+  if [ "$MACVLAN_BRIDGE" = "1" ]; then
+    bridge fdb del "$DOCKER_IF_MAC" dev "$if" master || true
+  fi
+
+  # If this interface carries RunCVM's own traffic with the VM, perform additional special steps.
+  if [ "$if" = "$DOCKER_SVC_IF" ]; then
 
     # Add a private IP to this bridge.
     # We need it so the bridge can receive traffic, but the IP won't ever see the light of day.
     ip addr add "$QEMU_BRIDGE_IP" dev "$QEMU_BRIDGE"
 
-    # Restore default gateway route via this bridge.
-    ip route add default via "$DOCKER_GW_IF_IP" dev "$QEMU_BRIDGE"
+    # Restore default gateway route via this bridge, where the container has one.
+    if [ -n "$DOCKER_GW_IF_IP" ]; then
+      ip route add default via "$DOCKER_GW_IF_IP" dev "$QEMU_BRIDGE"
+    fi
 
-    # The interface's MAC address and IPv4 address, for the firewall rules below.
+    # The MAC the firewall rules divert frames to, and the IPv4 address, for the rules below. The
+    # diversion rewrites a frame's destination MAC to one the bridge delivers up to the container:
+    # the bridge's own MAC on a macvlan network (where the enslaved interface's MAC now belongs to
+    # the VM), or the container interface's MAC on every other network.
     QEMU_BRIDGE_IF="$if"
-    QEMU_BRIDGE_IF_MAC="$DOCKER_IF_MAC"
+    if [ "$MACVLAN_BRIDGE" = "1" ]; then
+      QEMU_BRIDGE_IF_MAC="$BR_MAC"
+    else
+      QEMU_BRIDGE_IF_MAC="$DOCKER_IF_MAC"
+    fi
     QEMU_BRIDGE_IF_IP="$DOCKER_IF_IP"
+    QEMU_BRIDGE_IF_DRIVER="$DOCKER_IF_DRIVER"
   fi
 
 done
@@ -253,6 +314,36 @@ if busybox grep -qE '^nameserver[[:space:]]+127\.0\.0\.11([[:space:]]|$)' /vm/et
   echo "$RESOLV_CONF_NEW" >/vm/etc/resolv.conf
 fi
 
+# Where the interface carrying RunCVM's own traffic with the VM ($DOCKER_SVC_IF, above) is a macvlan
+# (any mode), or the container has no default route, the VM reaches $RUNCVM_DNS_IP (dnsmasq, and
+# the source address of 'docker exec' connections) on its link: the container holds the address on
+# that interface's bridge, so it answers the VM's ARP requests for it with the bridge's MAC, and the
+# VM gets a host route to it through that interface. So the VM needs no host at the network's
+# gateway address, which on a macvlan network can be absent from the LAN, or down, nor a gateway at
+# all. On every other network the gateway is the host's own bridge, and the VM reaches
+# $RUNCVM_DNS_IP through it. Where the VM's resolv.conf names $RUNCVM_DNS_IP as an address inherited from an outer
+# RunCVM VM, the VM must reach that VM's dnsmasq through the gateway, so the container does not
+# hold the address and the VM gets no route to it.
+RUNCVM_DNS_ONLINK=0
+if [ "$QEMU_BRIDGE_IF_DRIVER" = "macvlan" ] || [ -z "$DOCKER_GW_IF" ]; then
+  RUNCVM_DNS_ONLINK=1
+  if [ "$RUNCVM_DNS" = "0" ] && busybox grep -qE "^nameserver[[:space:]]+${RUNCVM_DNS_IP//./\\.}([[:space:]]|$)" /vm/etc/resolv.conf; then
+    RUNCVM_DNS_ONLINK=0
+  fi
+fi
+
+# The VM installs the routes in /.runcvm/network/routes-local ('<destination> <device>' per line)
+# on the link, in its 'local' routing table. Its routing rules consult that table first, so the
+# route takes precedence over the default route in the 'main' table; 'ip route', which shows only
+# 'main', does not show it; and flushing 'main' (as a DHCP client in the VM may do) leaves it in
+# place.
+if [ "$RUNCVM_DNS_ONLINK" = "1" ]; then
+  ip addr add "$RUNCVM_DNS_IP/32" dev "br-$QEMU_BRIDGE_IF"
+  echo "$RUNCVM_DNS_IP/32 $QEMU_BRIDGE_IF" >/.runcvm/network/routes-local
+else
+  : >/.runcvm/network/routes-local
+fi
+
 # FIREWALL
 # Traffic between the VM and RunCVM's own services in the container ('docker exec' to dropbear in
 # the VM, DNS to dnsmasq, VNC to QEMU) crosses the container's bridge addressed to the VM, or
@@ -263,7 +354,8 @@ fi
 # This needs no br_netfilter on the host, nor anything in the VM.
 #
 # - 'docker exec': dbclient connects from the bridge's address, which is source-NATed to
-#   $RUNCVM_DNS_IP; the VM's replies, which it sends towards the gateway, are diverted.
+#   $RUNCVM_DNS_IP; the VM's replies, which it sends on its link to the bridge (or towards the
+#   gateway, where the VM has no route to $RUNCVM_DNS_IP on its link), are diverted.
 # - DNS: the VM's UDP requests to $RUNCVM_DNS_IP (only where it is the VM's DNS server, as an
 #   address inherited from an outer RunCVM VM must reach that VM's dnsmasq through the gateway) are
 #   diverted and redirected to dnsmasq.
@@ -274,22 +366,36 @@ fi
 # only address is $QEMU_BRIDGE_IP, so the container's ARP requests for its next hop would name that
 # address as sender; a host with strict reverse-path filtering (rp_filter=1) on its bridge drops
 # them, as its route back to that address is not via the bridge. The arp rule sends them as ARP
-# probes, with sender address 0.0.0.0, which Linux answers without validating the sender.
+# probes, with sender address 0.0.0.0, which Linux answers without validating the sender. It does
+# the same for requests that name $RUNCVM_DNS_IP as sender ('docker exec' connections after source
+# NAT), so that the address does not appear on the LAN.
+#
+# Each RunCVM container whose VM reaches $RUNCVM_DNS_IP on its link holds the address, and several
+# can share a LAN segment, so ARP for it must not cross the segment: each such container would
+# answer every VM. Where the container holds the address, the bridge rules let only ARP requests
+# from this container's VM reach it, and forward no ARP that names it.
 divert() {
-  echo "iifname \"$1\" ip daddr $2 $3 ether daddr set $QEMU_BRIDGE_IF_MAC meta pkttype set host"
+  echo "iifname \"$1\" ip daddr $2 $3 ether daddr set $QEMU_BRIDGE_IF_MAC meta pkttype set host comment \"$4\""
 }
 
-BRIDGE_RULES=$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "tcp sport $SSHD_PORT")
+BRIDGE_RULES=$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "tcp sport $SSHD_PORT" "docker exec: deliver the VM's replies to the container")
+BRIDGE_FORWARD_RULES=""
 NAT_PREROUTING_RULES=""
 
+if [ "$RUNCVM_DNS_ONLINK" = "1" ]; then
+  BRIDGE_RULES+=$'\n'"iifname != \"tap-$QEMU_BRIDGE_IF\" arp daddr ip $RUNCVM_DNS_IP drop comment \"answer ARP for the DNS address only to this VM\""
+  BRIDGE_FORWARD_RULES+=$'\n'"arp saddr ip $RUNCVM_DNS_IP drop comment \"forward no ARP from the DNS address (each container holds it)\""
+  BRIDGE_FORWARD_RULES+=$'\n'"arp daddr ip $RUNCVM_DNS_IP drop comment \"forward no ARP for the DNS address (each container holds it)\""
+fi
+
 if [ "$RUNCVM_DNS" = "1" ]; then
-  BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "udp dport 53")
+  BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "udp dport 53" "DNS: deliver the VM's requests to dnsmasq")
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP udp dport 53 redirect"
 fi
 
 if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISPLAY"; then
   VNC_PORT=$((RUNCVM_QEMU_VNC_DISPLAY+5900))
-  BRIDGE_RULES+=$'\n'$(divert "$QEMU_BRIDGE_IF" "$QEMU_BRIDGE_IF_IP" "tcp dport $VNC_PORT")
+  BRIDGE_RULES+=$'\n'$(divert "$QEMU_BRIDGE_IF" "$QEMU_BRIDGE_IF_IP" "tcp dport $VNC_PORT" "VNC: deliver connections to QEMU")
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $QEMU_BRIDGE_IF_IP tcp dport $VNC_PORT redirect"
 fi
 
@@ -306,6 +412,7 @@ table bridge runcvm {
   chain forward {
     type filter hook forward priority filter; policy accept;
     oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop
+    $BRIDGE_FORWARD_RULES
   }
 }
 table ip runcvm {
@@ -321,7 +428,7 @@ table ip runcvm {
 table arp runcvm {
   chain output {
     type filter hook output priority filter; policy accept;
-    arp operation request arp saddr ip $QEMU_BRIDGE_IP arp saddr ip set 0.0.0.0
+    arp operation request arp saddr ip { $QEMU_BRIDGE_IP, $RUNCVM_DNS_IP } arp saddr ip set 0.0.0.0 comment "send as ARP probes, keeping RunCVM's own addresses off the LAN"
   }
 }
 _EOF_
