@@ -112,10 +112,18 @@ the terminal only with --verbose (or RUNCVM_TEST_VERBOSE=1). A detail line is
 one that starts with the ASCII record separator (0x1e), which the runner
 removes.
 
-Shards (--shard I/N) split a run across hosts, e.g. CI runners: of the tests
-otherwise selected (by tier and TEST), in name order, shard I runs every Nth,
-starting with the Ith, so that shards 1/N to N/N together run each test once.
-A shard with no tests runs none, and exits 0.
+Shards (--shard I/N) split a run across hosts, e.g. CI runners: shards 1/N to
+N/N together run each of the tests otherwise selected (by tier and TEST) once.
+Each shard is given about the same total duration. The tests directory's file
+durations gives each test's typical duration in seconds, one "<name> <seconds>"
+per line. A test that it does not list counts as the middle duration of the
+selected tests that it does list (the upper middle for an even number).
+In turn from the longest test down, each test goes to the shard with the least
+total so far (the lowest-numbered of equal shards), and each shard runs its
+tests in name order. Every shard computes the same split from the same
+selection and file, so shards on different hosts need the same tests and
+arguments. tests/update-durations rewrites the file from runs' results.json
+files. A shard with no tests runs none, and exits 0.
 
 Requires only Python 3.6+ and the docker CLI.
 """
@@ -174,6 +182,41 @@ def discover(tests_dir, default_timeout):
         if os.path.isfile(path) and os.access(path, os.X_OK):
             tests.append(Test(tests_dir, name, default_timeout))
     return tests
+
+
+def read_durations(tests_dir):
+    """The tests directory's durations file, as {name: seconds}; {} without it."""
+    durations = {}
+    try:
+        with open(os.path.join(tests_dir, "durations")) as f:
+            for line in f:
+                fields = line.split()
+                if len(fields) == 2 and not fields[0].startswith("#"):
+                    try:
+                        durations[fields[0]] = float(fields[1])
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return durations
+
+
+def shard(tests, index, count, durations):
+    """Shard INDEX of COUNT of TESTS: each test, from the longest down, goes to the shard with the
+    least total duration so far (the lowest-numbered of equal shards). A test that DURATIONS does
+    not list counts as the middle duration of the tests in TESTS that it does list (the upper
+    middle for an even number), or 1 second if it lists none of them. The result keeps the order
+    of TESTS."""
+    known = sorted(durations[t.name] for t in tests if t.name in durations)
+    default = known[len(known) // 2] if known else 1.0
+    totals = [0.0] * count
+    chosen = set()
+    for t in sorted(tests, key=lambda t: (-durations.get(t.name, default), t.name)):
+        i = min(range(count), key=lambda i: (totals[i], i))
+        totals[i] += durations.get(t.name, default)
+        if i == index - 1:
+            chosen.add(t.name)
+    return [t for t in tests if t.name in chosen]
 
 
 def select(tests, tier, patterns):
@@ -749,9 +792,9 @@ def parse_args(argv):
     p.add_argument("-x", "--exitfirst", action="store_true", help="stop after the first failure or timeout")
     p.add_argument("-l", "--list", action="store_true", help="list selected tests and exit")
     p.add_argument("--shard", type=shard_arg, metavar="I/N",
-                   help="run only shard I of N: of the tests otherwise selected, in name order, "
-                        "every Nth, starting with the Ith; for splitting a run across hosts. A "
-                        "shard with no tests runs none, and exits 0")
+                   help="run only shard I of N of the tests otherwise selected, for splitting a run "
+                        "across hosts: shards get about the same total duration, from the tests "
+                        "directory's durations file. A shard with no tests runs none, and exits 0")
     p.add_argument("--no-preflight", action="store_true",
                    help="skip Docker checks and clean-up (for tests that do not use Docker)")
     return p.parse_args(argv)
@@ -793,7 +836,7 @@ def main(argv):
 
     if args.shard:
         index, count = args.shard
-        selected = selected[index - 1::count]
+        selected = shard(selected, index, count, read_durations(tests_dir))
         if not selected and not args.list:
             print("No tests in shard %d/%d." % (index, count))
             return 0

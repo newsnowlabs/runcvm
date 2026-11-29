@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Rewrite tests/durations, the typical duration of each test, which tests/run --shard uses to
+give each shard about the same total duration.
+
+Usage: tests/update-durations RESULTS...
+
+Each RESULTS is a results directory of tests/run (with its results.json), or a directory that
+holds such directories at any depth, e.g. the results of every shard and engine of a CI run. A
+test's duration is the mean of its durations in all the results.json files found, in whole
+seconds, at least 1. Only tests that ended (passed, failed, timed out or skipped) count. A test
+in the file that the results do not include keeps its duration; a test whose test file no longer
+exists is removed.
+"""
+
+import json
+import os
+import sys
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+PATH = os.path.join(TESTS_DIR, "durations")
+HEADER = """\
+# The typical duration of each test, in seconds, for tests/run --shard. Written by
+# tests/update-durations from runs' results; see tests/run.
+"""
+
+
+def results_files(paths):
+    for path in paths:
+        if os.path.isfile(path):
+            yield path
+            continue
+        for root, _, files in os.walk(path):
+            if "results.json" in files:
+                yield os.path.join(root, "results.json")
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    samples = {}
+    count = 0
+    for path in results_files(argv):
+        with open(path) as f:
+            data = json.load(f)
+        count += 1
+        for t in data.get("tests", []):
+            if t.get("status") in ("pass", "fail", "timeout", "skip") and t.get("duration") is not None:
+                samples.setdefault(t["name"], []).append(float(t["duration"]))
+    if not count:
+        print("update-durations: no results.json found", file=sys.stderr)
+        return 1
+
+    durations = {}
+    if os.path.exists(PATH):
+        with open(PATH) as f:
+            for line in f:
+                fields = line.split()
+                if len(fields) == 2 and not fields[0].startswith("#"):
+                    durations[fields[0]] = fields[1]
+    for name, values in samples.items():
+        durations[name] = str(max(1, round(sum(values) / len(values))))
+    durations = {n: d for n, d in durations.items() if os.path.isfile(os.path.join(TESTS_DIR, n, "test"))}
+
+    with open(PATH, "w") as f:
+        f.write(HEADER)
+        for name in sorted(durations):
+            f.write("%s %s\n" % (name, durations[name]))
+    print("update-durations: %d tests from %d results files; %d tests in %s"
+          % (len(samples), count, len(durations), os.path.relpath(PATH)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
