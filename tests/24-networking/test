@@ -13,9 +13,9 @@
   holds.
 - On each network, a VM reaches the internet through its default route (a
   DNS query to 1.1.1.1, and a TCP connection to ghcr.io:443), wherever a
-  plain container on the same network does. Where that container cannot,
-  the host gives containers no internet access, and those checks are
-  skipped rather than failed.
+  plain container on the same network does. Where that container does not
+  start or cannot, containers on that network have no internet access on
+  this host, and those checks are skipped rather than failed.
 
 Network configurations RunCVM does not support (--network=host, or no
 default route) are not tested here. --network=host must not be run against
@@ -90,7 +90,8 @@ def off_network(label, name, net):
 
 
 def internet(label, name, *net_opts):
-    """The VM reaches the internet wherever a plain container on the same network does."""
+    """The VM reaches the internet wherever a plain container on the same network does; elsewhere,
+    the checks are skipped."""
     twin = t.unique(label.replace(" ", "-") + "-twin")
     t.cleanup_container(twin)
     r = t.docker("run", "-d", "--name", twin, *t.labels(), *net_opts, "alpine", "sleep", "600")
@@ -98,7 +99,9 @@ def internet(label, name, *net_opts):
     results = []
     for desc, cmd in EGRESS:
         desc = "%s: VM has internet access, %s" % (label, desc)
-        if twin_up and ok(twin, *cmd):
+        if not twin_up:
+            results.append((desc, SKIP, "a plain container on the same network did not start"))
+        elif ok(twin, *cmd):
             results.append((desc, True, ok(name, *cmd)))
         else:
             results.append((desc, SKIP, "a plain container on the same network has none either"))
