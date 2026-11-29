@@ -163,6 +163,7 @@ RunCVM suits workloads that need what a container cannot give them, a whole mach
   - [Supported distributions](#supported-distributions)
   - [Kernel selection and auto-detection](#kernel-selection-and-auto-detection)
   - [Features and limitations](#features-and-limitations)
+  - [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
   - [RunCVM vs Kata comparison](#runcvm-vs-kata-comparison)
   - [More examples](#more-examples)
   - [Option reference](#option-reference)
@@ -547,13 +548,15 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [+] The default bridge network is supported
       - [+] Custom/user-defined networks specified using `--network` are supported, including Docker DNS resolution of container names and respect for custom network MTU
       - [+] Multiple network interfaces - when attached via `docker run --network`, or via `docker network connect` to a container that is not running (created but not yet started, or stopped) - are supported (including `scope=overlay` networks and those with multiple subnets); likewise, `docker network disconnect` on a container that is not running takes effect when it next starts
+      - [+] `macvlan` networks are supported, in `bridge` mode (the default) and `passthru` mode, giving the Container/VM its own MAC address on the physical LAN; see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
+      - [-] `ipvlan` networks are not supported: the Container/VM is rejected when it starts (ipvlan has no MAC of its own and the kernel does not allow it as a bridge port); see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
       - [+] `--publish` (or `-p`) is supported
       - [+] `--dns`, `--dns-option`, `--dns-search` are supported
       - [+] `--ip` is supported
       - [+] `--hostname` (or `-h`) is supported
       - [-] `docker network connect` and `docker network disconnect` on a running container are not supported
       - [-] `--network=host` and `--network=container:name|id` are not supported (`--network=host` is rejected when the Container/VM is created)
-      - [-] `--network=none`, and attaching only to `--internal` networks, are not supported: a Container/VM needs a network that provides a default route, over which `docker exec` reaches the VM
+      - [-] `--network=none`, and attaching only to `--internal` networks, are not supported: a Container/VM needs a network that provides a default route, over which `docker exec` reaches the VM, or a macvlan network (see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks))
       - [+] Dual-stack (IPv4 and IPv6) networking is supported, automatically, where the host and Docker are already configured for IPv6 (see `--env=RUNCVM_IPV6=<0|1>`)
       - [-] IPv6-only networks (i.e. with no IPv4 connectivity at all) are not supported: a working IPv4 leg is required
       - [-] `--dns=<IPv6 address>` is not supported: the VM's DNS requests are proxied via `dnsmasq` running in the container, whose own traffic reaches the network only over IPv4 (as with IPv4, the VM holds the container's Docker-assigned address, and the container has no IPv6 address or route of its own)
@@ -603,6 +606,49 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
 - Firmware
   - [+] [SeaBIOS](https://github.com/qemu/seabios)
   - [+] [OVMF EFI](https://github.com/tianocore/tianocore.github.io/wiki/OVMF)
+
+## macvlan and ipvlan networks
+
+On a Docker `macvlan` network, the Container/VM becomes a full host on the physical LAN. Its network interface has its own MAC address on the LAN's Ethernet segment, so it sends and receives broadcast and multicast, and it can use DHCP, mDNS, VRRP and VLAN parents. This suits appliance VMs, routers and clustering software, which a bridge or user-defined network cannot serve. RunCVM supports the two macvlan modes that give the Container/VM a working LAN interface, `bridge` and `passthru`.
+
+Most cloud virtual NICs accept only one MAC address per port and drop the extra MAC a macvlan adds. macvlan networks therefore do not work on most cloud instances. Use a bridge or user-defined network there.
+
+### macvlan bridge mode
+
+`bridge` is the default mode for a Docker macvlan network, and the mode RunCVM recommends. Each Container/VM on the parent interface gets its own MAC address, so one parent carries many Container/VMs. The host keeps the use of the parent interface: its own address, its services on it and its LAN traffic are unaffected.
+
+```console
+docker network create -d macvlan --subnet=192.168.1.0/24 --gateway=192.168.1.1 -o parent=eth0 lan
+docker run -d --runtime=runcvm --network=lan --ip=192.168.1.50 --name=appliance <image>
+```
+
+The LAN reaches the Container/VM directly, by its address. `docker exec` reaches it as on any other network. `docker exec` and the DNS names of containers do not need a router at the network's gateway address, so they also work on an isolated LAN segment. They do not need a gateway at all: on a macvlan network created without `--gateway`, the Container/VM has no default route, and `docker exec` and DNS still work. On a dual-stack macvlan network (`--ipv6`), the Container/VM has its IPv6 address, and its own IPv6 link-local address, on the LAN.
+
+To do this, RunCVM gives the VM one route of its own: a route on the link to RunCVM's DNS address (`169.254.53.53`, or the value of `RUNCVM_DNS_IP`), in the VM's `local` routing table. The kernel looks in that table before the `main` table, so the route takes precedence over the default route. `ip route` shows only the `main` table, so it shows the routes that Docker configured and not this route. To see the route, use `ip route show table local` or `ip route get 169.254.53.53`. If software in the VM flushes the `main` table, for example a DHCP client, the route stays.
+
+The host cannot reach its own macvlan Container/VMs, and they cannot reach the host, although both reach the rest of the LAN. This is a property of the macvlan driver, which does not pass traffic between the parent interface and its own children. To give the host access, add a macvlan interface on the same parent, in bridge mode, and move the host's address onto it:
+
+```console
+ip link add lan-shim link eth0 type macvlan mode bridge
+ip addr add 192.168.1.2/24 dev lan-shim
+ip link set lan-shim up
+```
+
+The shim and the Container/VM are then siblings on the parent, and bridge mode passes traffic between siblings. A host firewall rule cannot do this in place of the shim, because the isolation is in the driver's receive path, not a filtering decision.
+
+### macvlan passthru mode
+
+`passthru` gives the Container/VM the parent interface itself. The kernel allows only one passthru macvlan per parent, so one parent carries one Container/VM.
+
+> **Warning:** a running passthru Container/VM takes over the parent interface. The kernel gives the Container/VM the parent's MAC address and sends it every frame the parent receives. While the Container/VM runs, the host loses the use of that interface: its own address on it, its services on it, its connections to the LAN over it, and its DHCP lease renewals on it all stop, and they return only when the Container/VM is removed. Use passthru only on an interface the host does not use for itself, such as a second NIC, a VLAN sub-interface (`eth0.100`) or an SR-IOV virtual function.
+
+### Addressing from the LAN's DHCP server
+
+Docker's IPAM gives each container an address by default, which the Container/VM uses. To take an address from the LAN's DHCP server instead, run a DHCP client in the Container/VM against its macvlan interface, and keep Docker's address range clear of the server's pool. `docker inspect` still shows Docker's assigned address, not the leased one.
+
+### ipvlan networks
+
+RunCVM does not support Docker `ipvlan` networks. An ipvlan interface has no MAC address of its own and the kernel does not allow it as a bridge port, so RunCVM cannot give it to the VM. A Container/VM created on an ipvlan network is rejected when it starts, with an error that names the network interface and its mode. Layer-3 networking for ipvlan is planned for a later release, through a ports-only mode.
 
 ## RunCVM vs Kata comparison
 
