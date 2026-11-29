@@ -405,6 +405,14 @@ do
     ip route add "$DOCKER_RT_NET" via "$DOCKER_RT_GW" dev "$DOCKER_RT_DEV" || true
 done </.runcvm/network/routes
 
+# Read and install RunCVM's own routes on the link, in the 'local' table, which the routing rules
+# consult before 'main' (see runcvm-ctr-entrypoint).
+while read -r RUNCVM_RT_NET RUNCVM_RT_DEV
+do
+  [ -n "$RUNCVM_RT_NET" ] && [ -n "$RUNCVM_RT_DEV" ] && \
+    ip route add table local "$RUNCVM_RT_NET" dev "$RUNCVM_RT_DEV" scope link || true
+done </.runcvm/network/routes-local
+
 # Read and install any supplementary IPv6 routes.
 while read -r DOCKER_RT6_NET DOCKER_RT6_GW DOCKER_RT6_DEV
 do

@@ -279,6 +279,7 @@ do
       QEMU_BRIDGE_IF_MAC="$DOCKER_IF_MAC"
     fi
     QEMU_BRIDGE_IF_IP="$DOCKER_IF_IP"
+    QEMU_BRIDGE_IF_DRIVER="$DOCKER_IF_DRIVER"
   fi
 
 done
@@ -297,6 +298,35 @@ if busybox grep -qE '^nameserver[[:space:]]+127\.0\.0\.11([[:space:]]|$)' /vm/et
   echo "$RESOLV_CONF_NEW" >/vm/etc/resolv.conf
 fi
 
+# Where the gateway interface is a macvlan (any mode), the VM reaches $RUNCVM_DNS_IP (dnsmasq, and
+# the source address of 'docker exec' connections) on its link: the container holds the address on
+# the gateway interface's bridge, so it answers the VM's ARP requests for it with the bridge's MAC,
+# and the VM gets a host route to it through that interface. So the VM does not need a host at the
+# network's gateway address, which on a macvlan network can be absent from the LAN, or down. On
+# every other network the gateway is the host's own bridge, and the VM reaches $RUNCVM_DNS_IP
+# through it. Where the VM's resolv.conf names $RUNCVM_DNS_IP as an address inherited from an outer
+# RunCVM VM, the VM must reach that VM's dnsmasq through the gateway, so the container does not
+# hold the address and the VM gets no route to it.
+RUNCVM_DNS_ONLINK=0
+if [ "$QEMU_BRIDGE_IF_DRIVER" = "macvlan" ]; then
+  RUNCVM_DNS_ONLINK=1
+  if [ "$RUNCVM_DNS" = "0" ] && busybox grep -qE "^nameserver[[:space:]]+${RUNCVM_DNS_IP//./\\.}([[:space:]]|$)" /vm/etc/resolv.conf; then
+    RUNCVM_DNS_ONLINK=0
+  fi
+fi
+
+# The VM installs the routes in /.runcvm/network/routes-local ('<destination> <device>' per line)
+# on the link, in its 'local' routing table. Its routing rules consult that table first, so the
+# route takes precedence over the default route in the 'main' table, while 'ip route', which shows
+# 'main', shows only the routes Docker configured; and flushing 'main' (as a DHCP client in the VM
+# may do) leaves the route in place.
+if [ "$RUNCVM_DNS_ONLINK" = "1" ]; then
+  ip addr add "$RUNCVM_DNS_IP/32" dev "br-$QEMU_BRIDGE_IF"
+  echo "$RUNCVM_DNS_IP/32 $QEMU_BRIDGE_IF" >/.runcvm/network/routes-local
+else
+  : >/.runcvm/network/routes-local
+fi
+
 # FIREWALL
 # Traffic between the VM and RunCVM's own services in the container ('docker exec' to dropbear in
 # the VM, DNS to dnsmasq, VNC to QEMU) crosses the container's bridge addressed to the VM, or
@@ -307,7 +337,8 @@ fi
 # This needs no br_netfilter on the host, nor anything in the VM.
 #
 # - 'docker exec': dbclient connects from the bridge's address, which is source-NATed to
-#   $RUNCVM_DNS_IP; the VM's replies, which it sends towards the gateway, are diverted.
+#   $RUNCVM_DNS_IP; the VM's replies, which it sends on its link to the bridge (or towards the
+#   gateway, where the VM has no route to $RUNCVM_DNS_IP on its link), are diverted.
 # - DNS: the VM's UDP requests to $RUNCVM_DNS_IP (only where it is the VM's DNS server, as an
 #   address inherited from an outer RunCVM VM must reach that VM's dnsmasq through the gateway) are
 #   diverted and redirected to dnsmasq.
@@ -318,22 +349,36 @@ fi
 # only address is $QEMU_BRIDGE_IP, so the container's ARP requests for its next hop would name that
 # address as sender; a host with strict reverse-path filtering (rp_filter=1) on its bridge drops
 # them, as its route back to that address is not via the bridge. The arp rule sends them as ARP
-# probes, with sender address 0.0.0.0, which Linux answers without validating the sender.
+# probes, with sender address 0.0.0.0, which Linux answers without validating the sender. It does
+# the same for requests that name $RUNCVM_DNS_IP as sender ('docker exec' connections after source
+# NAT), so that the address does not appear on the LAN.
+#
+# Every RunCVM container on a LAN segment holds $RUNCVM_DNS_IP, so ARP for it must not cross the
+# segment: each container would answer every VM. Where the container holds the address, the
+# bridge rules let only ARP requests from this container's VM reach it, and forward no ARP
+# that names it.
 divert() {
-  echo "iifname \"$1\" ip daddr $2 $3 ether daddr set $QEMU_BRIDGE_IF_MAC meta pkttype set host"
+  echo "iifname \"$1\" ip daddr $2 $3 ether daddr set $QEMU_BRIDGE_IF_MAC meta pkttype set host comment \"$4\""
 }
 
-BRIDGE_RULES=$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "tcp sport $SSHD_PORT")
+BRIDGE_RULES=$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "tcp sport $SSHD_PORT" "docker exec: deliver the VM's replies to the container")
+BRIDGE_FORWARD_RULES=""
 NAT_PREROUTING_RULES=""
 
+if [ "$RUNCVM_DNS_ONLINK" = "1" ]; then
+  BRIDGE_RULES+=$'\n'"iifname != \"tap-$QEMU_BRIDGE_IF\" arp daddr ip $RUNCVM_DNS_IP drop comment \"answer ARP for the DNS address only to this VM\""
+  BRIDGE_FORWARD_RULES+=$'\n'"arp saddr ip $RUNCVM_DNS_IP drop comment \"forward no ARP from the DNS address (each container holds it)\""
+  BRIDGE_FORWARD_RULES+=$'\n'"arp daddr ip $RUNCVM_DNS_IP drop comment \"forward no ARP for the DNS address (each container holds it)\""
+fi
+
 if [ "$RUNCVM_DNS" = "1" ]; then
-  BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "udp dport 53")
+  BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "udp dport 53" "DNS: deliver the VM's requests to dnsmasq")
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP udp dport 53 redirect"
 fi
 
 if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISPLAY"; then
   VNC_PORT=$((RUNCVM_QEMU_VNC_DISPLAY+5900))
-  BRIDGE_RULES+=$'\n'$(divert "$QEMU_BRIDGE_IF" "$QEMU_BRIDGE_IF_IP" "tcp dport $VNC_PORT")
+  BRIDGE_RULES+=$'\n'$(divert "$QEMU_BRIDGE_IF" "$QEMU_BRIDGE_IF_IP" "tcp dport $VNC_PORT" "VNC: deliver connections to QEMU")
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $QEMU_BRIDGE_IF_IP tcp dport $VNC_PORT redirect"
 fi
 
@@ -350,6 +395,7 @@ table bridge runcvm {
   chain forward {
     type filter hook forward priority filter; policy accept;
     oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop
+    $BRIDGE_FORWARD_RULES
   }
 }
 table ip runcvm {
@@ -365,7 +411,7 @@ table ip runcvm {
 table arp runcvm {
   chain output {
     type filter hook output priority filter; policy accept;
-    arp operation request arp saddr ip $QEMU_BRIDGE_IP arp saddr ip set 0.0.0.0
+    arp operation request arp saddr ip { $QEMU_BRIDGE_IP, $RUNCVM_DNS_IP } arp saddr ip set 0.0.0.0 comment "send as ARP probes, keeping RunCVM's link-local addresses off the LAN"
   }
 }
 _EOF_

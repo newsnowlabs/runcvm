@@ -12,9 +12,13 @@ address. A Container/VM on a macvlan network created over that parent then:
   i.e. broadcast, to resolve the peer's and the VM's own MAC);
 - reaches an IPv4 multicast group on the segment and gets a reply;
 - reaches, and is reached by, a plain runc container on the same macvlan
-  network (two macvlan siblings on one parent);
-- still answers 'docker exec' after 'docker restart' (the bridge's forwarding
-  table keeps the enslaved interface's MAC cleared).
+  network (two macvlan siblings on one parent), and resolves its name;
+- after 'docker restart' with no host at the gateway address (an isolated
+  segment, or a router that is down), still answers 'docker exec' and resolves
+  container names: the VM reaches RunCVM's DNS and 'docker exec' address on
+  its link, not through the gateway, and the bridge's forwarding table keeps
+  the enslaved interface's MAC cleared. The restart gives the VM an empty ARP
+  cache, so it holds no MAC for the gateway from before.
 
 The LAN is a veth pair and a network namespace, so the test needs root and the
 macvlan driver on the host. Where it cannot build the LAN, it is skipped.
@@ -22,6 +26,7 @@ macvlan driver on the host. Where it cannot build the LAN, it is skipped.
 
 import atexit
 import os
+import shutil
 import subprocess
 import sys
 
@@ -66,6 +71,10 @@ def exec_ok(container, *cmd):
 
 if os.geteuid() != 0:
     t.skip("building the LAN (veth pair and network namespace) needs root")
+
+# The LAN peer pings from the host's own tools, in its network namespace.
+if shutil.which("ping") is None:
+    t.skip("the host has no 'ping' command, which the LAN peer needs")
 
 # Build the LAN. Any failure here means the host cannot support the test (no macvlan driver, no
 # permission in this environment), so skip rather than fail.
@@ -138,15 +147,22 @@ if t.wait_for_exec(peer, BOOT_TIMEOUT):
     t.check("plain container -> Container/VM ping", True, ok)
     ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", RUNC_IP)
     t.check("Container/VM -> plain container ping", True, ok)
+    ok, out = exec_ok(vm, "ping", "-c", "1", "-w", "4", peer)
+    t.check("Container/VM resolves the plain container's name", True, "(%s)" % RUNC_IP in out)
 else:
     t.check("plain container is reachable for the sibling checks", True, False)
 
-# After a restart, 'docker exec' still works: the bridge's forwarding table keeps the enslaved
-# interface's MAC cleared, so the diversion still delivers the reply to the container.
+# Remove the gateway address from the LAN, then restart: the Container/VM still answers 'docker
+# exec' and resolves names, as it reaches RunCVM's DNS and 'docker exec' address on its link.
+host("ip", "-n", NS, "addr", "del", GW_IP + "/24", "dev", PEER, check=True)
 r = t.docker("restart", vm, timeout=BOOT_TIMEOUT)
 t.check("Container/VM restarts", 0, r.returncode)
-if t.check("Container/VM answers 'docker exec' after restart", True, t.wait_for_exec(vm, BOOT_TIMEOUT)):
+if t.check("Container/VM answers 'docker exec' after restart, with no host at the gateway address",
+           True, t.wait_for_exec(vm, BOOT_TIMEOUT)):
     ok, out = exec_ok(vm, "echo", "macvlan-exec-ok")
     t.check("'docker exec' output after restart", "macvlan-exec-ok\n", out if ok else "exec failed: " + out)
+    ok, out = exec_ok(vm, "ping", "-c", "1", "-w", "4", peer)
+    t.check("Container/VM resolves the plain container's name, with no host at the gateway address",
+            True, "(%s)" % RUNC_IP in out)
 
 t.finish()
