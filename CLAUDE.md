@@ -42,12 +42,14 @@ the runtime or the scripts.
   and `engine-plus.json` from the copied lists.
 - RunCVM needs KVM (`/dev/kvm`). CI (`.github/workflows/ci.yml` and `arm64-metal.yml`) runs
   the tests in real Container/VMs under KVM: GitHub's x86-64 runners provide nested KVM, and
-  arm64 runs on a metal host. Only as a last resort, in an environment without KVM (e.g. a cloud
+  arm64 runs on a metal host. The integration tests need a Docker daemon with the `runcvm`
+  runtime registered. Check what the current environment has before choosing what to test, and
+  say plainly in any report what could not be tested there (e.g. "not tested on KVM", "not
+  tested with Podman"). Only as a last resort, in an environment without KVM (e.g. a cloud
   coding environment), run the tests with `tests/run --accel tcg`, under QEMU's software
   emulation: each Container/VM takes tens of seconds to start, and tests that require `kvm` are
-  skipped. The integration tests need a Docker daemon with the `runcvm` runtime registered.
-  Check what the current environment has before choosing what to test, and say plainly in any
-  report what could not be tested there (e.g. "not tested on KVM", "not tested with Podman").
+  skipped. Many kernels cannot boot under software emulation, so Container/VMs that use them
+  fail to launch.
 
 ## Integration tests
 
