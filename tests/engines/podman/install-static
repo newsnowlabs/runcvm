@@ -130,6 +130,10 @@ install_version() { # version
 # locks and run-time directories of its own beside the host's Podman.
 [containers]
 seccomp_profile = "$opt/etc/containers/seccomp.json"
+# As in the containers.conf that Podman ships, which distributions' Podman packages install:
+# processes in a container can open ICMP echo sockets (e.g. ping) without CAP_NET_RAW, which
+# Podman does not give a container by default. Podman's built-in default sets no sysctls.
+default_sysctls = ["net.ipv4.ping_group_range=0 0"]
 
 [engine]
 runtime = "runc"
