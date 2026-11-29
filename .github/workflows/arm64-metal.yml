@@ -161,14 +161,40 @@ jobs:
           # Each engine in turn, with its results in results/<engine>. Every engine runs, whatever
           # the outcome of the one before. A static build runs under tests/run --engine podman,
           # with RUNCVM_TEST_PODMAN naming its script.
+          #
+          # Each Podman has image storage of its own, and every engine runs from the host's one
+          # public address. So before a Podman's shards, the host copies Docker's tagged images
+          # into that Podman's storage, and Docker Hub sees one pull of each image, not one for
+          # each engine: its rate limit for anonymous pulls otherwise refuses the last engine's.
+          # An image that fails to copy is pulled as usual, and the engine's shards still run.
           status=0
           for engine in $ENGINES; do
             case "$engine" in
-              docker) run_env='' engine_opt=docker ;;
-              podman) run_env='' engine_opt=podman ;;
-              *) run_env="RUNCVM_TEST_PODMAN=/usr/local/sbin/$engine" engine_opt=podman ;;
+              docker) run_env='' engine_opt=docker podman_cmd='' ;;
+              podman) run_env='' engine_opt=podman podman_cmd=podman ;;
+              *) run_env="RUNCVM_TEST_PODMAN=/usr/local/sbin/$engine" engine_opt=podman \
+                   podman_cmd=/usr/local/sbin/$engine ;;
             esac
             echo "=== $engine"
+            if [ -n "$podman_cmd" ]; then
+              ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+                -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" -o ServerAliveInterval=30 \
+                "ubuntu@$IP" bash -s -- "$podman_cmd" <<'EOF' || echo "::warning::$engine: copying Docker's images failed"
+          # Each image under its full name (e.g. docker.io/library/alpine), the name that Podman
+          # resolves a short name to. 'podman load' would name a short name localhost/<name>.
+          n=0 failed=0
+          for image in $(sudo docker images --format '{{.Repository}}:{{.Tag}}'); do
+            case "$image" in *'<none>'*) continue ;; esac
+            first=${image%%/*}
+            case "$image" in
+              */*) case "$first" in *.*|*:*|localhost) full=$image ;; *) full=docker.io/$image ;; esac ;;
+              *) full=docker.io/library/$image ;;
+            esac
+            if sudo "$1" pull -q "docker-daemon:$full" >/dev/null; then n=$((n+1)); else failed=$((failed+1)); fi
+          done
+          echo "Copied $n images from Docker to $1 ($failed failed)"
+          EOF
+            fi
             # TESTS holds several arguments, so it is split into words.
             # shellcheck disable=SC2086
             ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
@@ -178,15 +204,18 @@ jobs:
           done
           exit $status
 
+      # One compressed stream, as the results are thousands of small files. The keep-alive and the
+      # timeout stop a lost connection from holding the host until it terminates itself.
       - name: Fetch the results
         if: always() && steps.launch.outputs.ip
+        timeout-minutes: 15
         env:
           IP: ${{ steps.launch.outputs.ip }}
         run: |
           mkdir -p "$RUNNER_TEMP/results"
-          scp -r -i "$RUNNER_TEMP/host-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
-            -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" \
-            "ubuntu@$IP:results/." "$RUNNER_TEMP/results/"
+          ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+            -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" -o ServerAliveInterval=30 \
+            "ubuntu@$IP" tar -czf - -C results . | tar -xzf - -C "$RUNNER_TEMP/results"
 
       - name: Upload the results
         if: always()

@@ -28,13 +28,17 @@ RUNCVM_SYS_ADMIN=1 in its own environment. They run with no_new_privs.
 
 'docker exec <container> --- <command>', which runs <command> in the container
 rather than the VM, fails with an error naming RUNCVM_EXEC_PASSTHROUGH unless
-the host enables it (RUNCVM_EXEC_PASSTHROUGH=1 in /etc/default/runcvm). Where
+the host enables it (RUNCVM_EXEC_PASSTHROUGH=1 in /etc/default/runcvm). Under
+Podman with conmon 2.2 or later, the test checks only that the exec fails.
+Those conmon versions do not pass on a runtime's error for an exec that fails
+before its process starts. Where
 it does, the command runs with the capabilities the engine gives the exec (with
 --privileged, including CAP_SYS_ADMIN), and without no_new_privs, which the
 engine sets only for a container given --security-opt=no-new-privileges.
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -92,6 +96,18 @@ def passthrough_enabled():
     except OSError:
         pass
     return value == "1"
+
+
+def conmon_relays_exec_errors():
+    """Whether the engine shows the runtime's error when the runtime fails an exec. Docker does.
+    Under Podman, conmon passes on the runtime's stderr for an exec only before version 2.2: from
+    2.2, where the runtime fails before the exec's process starts, Podman shows only that conmon
+    sent no message."""
+    if t.ENGINE != "podman":
+        return True
+    r = t.docker("info", "--format", "{{.Host.Conmon.Version}}")
+    m = re.search(r"(\d+)\.(\d+)", r.stdout or "")
+    return not m or (int(m.group(1)), int(m.group(2))) < (2, 2)
 
 
 def relay_pids(container):
@@ -194,7 +210,11 @@ if t.check("%s: Container/VM boots" % desc, True, r.returncode == 0 and t.wait_f
     else:
         t.param(desc, "not enabled on this host")
         t.check("%s: fails" % desc, True, r.returncode != 0 and "CapEff" not in r.stdout)
-        t.check("%s: error names RUNCVM_EXEC_PASSTHROUGH" % desc, True,
-                "RUNCVM_EXEC_PASSTHROUGH" in (r.stdout or "") + (r.stderr or ""))
+        if conmon_relays_exec_errors():
+            t.check("%s: error names RUNCVM_EXEC_PASSTHROUGH" % desc, True,
+                    "RUNCVM_EXEC_PASSTHROUGH" in (r.stdout or "") + (r.stderr or ""))
+        else:
+            t.skip_check("%s: error names RUNCVM_EXEC_PASSTHROUGH" % desc,
+                         "conmon 2.2 or later does not pass on an exec's runtime error")
 
 t.finish()
