@@ -106,6 +106,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+
       - name: Test framework selftest
         run: tests/selftest/run-selftest --docker
 
@@ -129,6 +138,14 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
 
       # A docker-container builder: the docker driver, which docker build uses by default, cannot
       # export a cache.
@@ -232,6 +249,17 @@ jobs:
           curl -fsSL https://get.docker.com -o "$RUNNER_TEMP/get-docker.sh"
           # get-docker.sh enables and starts the daemon itself, and checks it with 'docker version'.
           sudo sh "$RUNNER_TEMP/get-docker.sh"
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          PODMAN: ${{ matrix.engine != 'docker' && 'podman' || '' }}
+        run: |
+          # Under a Podman engine, the runner's Podman also logs in, for every Podman on the runner.
+          # shellcheck disable=SC2086
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login $PODMAN ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
 
       - name: Runner facts
         run: |
@@ -354,6 +382,14 @@ jobs:
           curl -fsSL https://get.docker.com -o "$RUNNER_TEMP/get-docker.sh"
           # get-docker.sh enables and starts the daemon itself, and checks it with 'docker version'.
           sudo sh "$RUNNER_TEMP/get-docker.sh"
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
 
       - name: Runner facts
         id: facts
