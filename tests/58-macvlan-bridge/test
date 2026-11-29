@@ -6,8 +6,8 @@ host, the other end is a peer in a network namespace, at the network's gateway
 address. A Container/VM on a macvlan network created over that parent then:
 
 - boots and answers 'docker exec', which reaches it over the container network
-  (macvlan bridge mode needs no vsock: the firewall diversion targets the
-  bridge's own MAC, so the reply reaches the container);
+  (the firewall diversion targets the bridge's own MAC, so the VM's reply
+  reaches the container);
 - reaches the LAN peer, and the LAN peer reaches it (unicast, which needs ARP,
   i.e. broadcast, to resolve the peer's and the VM's own MAC);
 - reaches an IPv4 multicast group on the segment and gets a reply;
@@ -35,8 +35,9 @@ the default route, and reaches, and is reached by, a plain container on each
 network, by name. Where the bridge network holds the default route, the
 Container/VM also reaches the internet through it (a DNS query to 1.1.1.1,
 and a TCP connection to ghcr.io:443), wherever a plain container attached
-the same way does; where that container cannot, the host gives containers
-no internet access, and those checks are skipped. These cases need Docker
+the same way does; where that container does not start or cannot, containers
+so attached have no internet access on this host, and those checks are
+skipped. These cases need Docker
 29.4 or later, as gw-priority does not choose the default route reliably in
 earlier releases; with an earlier release, or another engine, they are
 skipped.
@@ -269,14 +270,14 @@ def run_case(case):
         net_opts += ["--network", "name=%s%s" % (NETS[key], ",gw-priority=10" if key == gw_key else "")]
     res = {"case": case}
 
-    # A plain container attached the same way shows whether the host gives containers internet
-    # access at all.
+    # A plain container attached the same way shows whether containers so attached have internet
+    # access on this host.
     if egress:
         twin = t.unique("macvlan-mn-twin")
         t.cleanup_container(twin)
         r = t.docker("run", "-d", "--name", twin, *t.labels(), *net_opts, "alpine", "sleep", "3600")
-        twin_up = r.returncode == 0 and t.wait_for_exec(twin, BOOT_TIMEOUT)
-        res["twin_egress"] = [twin_up and exec_ok(twin, *cmd)[0] for _, cmd in EGRESS]
+        res["twin_up"] = r.returncode == 0 and t.wait_for_exec(twin, BOOT_TIMEOUT)
+        res["twin_egress"] = [res["twin_up"] and exec_ok(twin, *cmd)[0] for _, cmd in EGRESS]
     r = t.docker("run", "-d", "--name", name, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
                  *net_opts, "alpine", "sleep", "3600")
     res["start"] = (r.returncode, r.stdout)
@@ -333,6 +334,8 @@ for res in t.parallel(run_case, CASES, remove=True):
             desc = "%s: internet access, %s" % (label, desc)
             if twin_ok:
                 t.check(desc, True, vm_ok)
+            elif not res["twin_up"]:
+                t.skip_check(desc, "a plain container attached the same way did not start")
             else:
                 t.skip_check(desc, "a plain container attached the same way has none either")
 

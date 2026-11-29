@@ -317,9 +317,9 @@ fi
 
 # The VM installs the routes in /.runcvm/network/routes-local ('<destination> <device>' per line)
 # on the link, in its 'local' routing table. Its routing rules consult that table first, so the
-# route takes precedence over the default route in the 'main' table, while 'ip route', which shows
-# 'main', shows only the routes Docker configured; and flushing 'main' (as a DHCP client in the VM
-# may do) leaves the route in place.
+# route takes precedence over the default route in the 'main' table; 'ip route', which shows only
+# 'main', does not show it; and flushing 'main' (as a DHCP client in the VM may do) leaves it in
+# place.
 if [ "$RUNCVM_DNS_ONLINK" = "1" ]; then
   ip addr add "$RUNCVM_DNS_IP/32" dev "br-$QEMU_BRIDGE_IF"
   echo "$RUNCVM_DNS_IP/32 $QEMU_BRIDGE_IF" >/.runcvm/network/routes-local
@@ -353,10 +353,10 @@ fi
 # the same for requests that name $RUNCVM_DNS_IP as sender ('docker exec' connections after source
 # NAT), so that the address does not appear on the LAN.
 #
-# Every RunCVM container on a LAN segment holds $RUNCVM_DNS_IP, so ARP for it must not cross the
-# segment: each container would answer every VM. Where the container holds the address, the
-# bridge rules let only ARP requests from this container's VM reach it, and forward no ARP
-# that names it.
+# Each RunCVM container whose VM reaches $RUNCVM_DNS_IP on its link holds the address, and several
+# can share a LAN segment, so ARP for it must not cross the segment: each such container would
+# answer every VM. Where the container holds the address, the bridge rules let only ARP requests
+# from this container's VM reach it, and forward no ARP that names it.
 divert() {
   echo "iifname \"$1\" ip daddr $2 $3 ether daddr set $QEMU_BRIDGE_IF_MAC meta pkttype set host comment \"$4\""
 }
@@ -411,7 +411,7 @@ table ip runcvm {
 table arp runcvm {
   chain output {
     type filter hook output priority filter; policy accept;
-    arp operation request arp saddr ip { $QEMU_BRIDGE_IP, $RUNCVM_DNS_IP } arp saddr ip set 0.0.0.0 comment "send as ARP probes, keeping RunCVM's link-local addresses off the LAN"
+    arp operation request arp saddr ip { $QEMU_BRIDGE_IP, $RUNCVM_DNS_IP } arp saddr ip set 0.0.0.0 comment "send as ARP probes, keeping RunCVM's own addresses off the LAN"
   }
 }
 _EOF_
