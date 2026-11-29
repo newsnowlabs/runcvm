@@ -8,6 +8,14 @@
 - A port published with -p is reachable from the host.
 - On the default bridge network, a VM has an address and reaches the
   gateway.
+- On each network, a VM reaches an address off its network through its
+  default route: the gateway address of the other network, which the host
+  holds.
+- On each network, a VM reaches the internet through its default route (a
+  DNS query to 1.1.1.1, and a TCP connection to ghcr.io:443), wherever a
+  plain container on the same network does. Where that container cannot,
+  the host gives containers no internet access, and those checks are
+  skipped rather than failed.
 
 Network configurations RunCVM does not support (--network=host, or no
 default route) are not tested here. --network=host must not be run against
@@ -39,6 +47,17 @@ network = t.unique("net")
 t.docker("network", "create", *t.labels(), "--opt", "com.docker.network.driver.mtu=9000", network, check=True)
 t.cleanup_network(network)
 
+# Internet access: a DNS query straight to a public resolver, and a TCP connection to the registry
+# that RunCVM's CI pulls images from.
+EGRESS = [
+    ("DNS query to 1.1.1.1", ["nslookup", "ghcr.io", "1.1.1.1"]),
+    ("TCP connection to ghcr.io:443", ["sh", "-c", "nc -w 5 ghcr.io 443 </dev/null"]),
+]
+
+# In a case's results, in place of an expected value: record the check as skipped, for the reason
+# given in place of the actual value.
+SKIP = object()
+
 
 def start(label, *opts):
     name = t.unique(label)
@@ -49,6 +68,41 @@ def start(label, *opts):
 
 def ex(name, *cmd):
     return t.docker("exec", name, *cmd).stdout.strip()
+
+
+def ok(name, *cmd):
+    return t.docker("exec", name, *cmd).returncode == 0
+
+
+def gateway_of(net):
+    """The IPv4 gateway address of the named network, which the host holds, or ""."""
+    r = t.docker("network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", net)
+    return next((g for g in r.stdout.split() if "." in g), "") if r.returncode == 0 else ""
+
+
+def off_network(label, name, net):
+    """The VM reaches the gateway address of the network 'net', not its own, through its default route."""
+    desc = "%s: VM reaches an address off its network (the other network's gateway) through its default route" % label
+    target = gateway_of(net)
+    if not target:
+        return [(desc, SKIP, "network %s has no IPv4 gateway address" % net)]
+    return [(desc, True, " 0% packet loss" in ex(name, "ping", "-c", "2", "-W", "5", target))]
+
+
+def internet(label, name, *net_opts):
+    """The VM reaches the internet wherever a plain container on the same network does."""
+    twin = t.unique(label.replace(" ", "-") + "-twin")
+    t.cleanup_container(twin)
+    r = t.docker("run", "-d", "--name", twin, *t.labels(), *net_opts, "alpine", "sleep", "600")
+    twin_up = r.returncode == 0 and t.wait_for_exec(twin, BOOT_TIMEOUT)
+    results = []
+    for desc, cmd in EGRESS:
+        desc = "%s: VM has internet access, %s" % (label, desc)
+        if twin_up and ok(twin, *cmd):
+            results.append((desc, True, ok(name, *cmd)))
+        else:
+            results.append((desc, SKIP, "a plain container on the same network has none either"))
+    return results
 
 
 def case_custom_network():
@@ -74,7 +128,7 @@ def case_custom_network():
         ("custom network: 8900-byte ping between VMs", True,
          " 0% packet loss" in ex(client, "ping", "-c", "2", "-s", "8900", "-W", "5", server)),
         ("custom network: published port reachable from the host", "hello", published),
-    ]
+    ] + off_network("custom network", client, "bridge") + internet("custom network", client, "--network", network)
 
 
 def case_default_bridge():
@@ -86,13 +140,16 @@ def case_default_bridge():
         ("default bridge: VM has an IPv4 address", True, bool(ex(name, "ip", "-4", "-o", "addr", "show", "eth0"))),
         ("default bridge: VM reaches its gateway", True,
          bool(gateway) and " 0% packet loss" in ex(name, "ping", "-c", "2", "-W", "5", gateway)),
-    ]
+    ] + off_network("default bridge", name, network) + internet("default bridge", name)
 
 
 CASES = [case_custom_network, case_default_bridge]
 
 for results in t.parallel(lambda f: f(), CASES):
     for desc, expected, actual in results:
-        t.check(desc, expected, actual)
+        if expected is SKIP:
+            t.skip_check(desc, actual)
+        else:
+            t.check(desc, expected, actual)
 
 t.finish()
