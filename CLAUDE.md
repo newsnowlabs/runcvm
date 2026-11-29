@@ -129,10 +129,16 @@ you add or change. It is not necessary to rewrite other text in the same change.
 - **One name for each thing.** Use the same name for an item each time. Do not use synonyms.
   For example, use "Container/VM" for a container that RunCVM runs as a VM. Use the full path
   of a file, such as `/etc/default/runcvm`, not "the host setting file".
-- **Short sentences.** Write a maximum of 20 words in an instruction and 25 words in a
-  description. Write one idea in each sentence. Do not put clauses in parentheses or join
-  clauses with semicolons. Use a list instead.
-- **Short paragraphs.** Write one topic in each paragraph, with a maximum of six sentences.
+- **Short sentences.** Write one idea in each sentence. Aim for 20 words or fewer in an
+  instruction and 25 words or fewer in a description. These are targets, not limits. A
+  sentence can be longer if it names many literal items, such as option values or file names.
+  If a sentence is long for another reason, split it or use a list.
+- **Parentheses and semicolons.** A parenthesis can hold a short phrase of about five words or
+  fewer, such as an alias, a default or a value. It cannot hold a clause, a condition, an
+  exception or a warning. The sentence must be complete and correct without it. Use semicolons
+  only to separate the items of a short inline series that a colon introduces, where no item
+  could be a sentence on its own. In all other cases, write a separate sentence or a list.
+- **Short paragraphs.** Write one topic in each paragraph. Aim for six sentences or fewer.
 - **Instructions and descriptions are different.**
   - An instruction tells the reader to do an action. Use the imperative: "Add
     `--runtime=runcvm`."
