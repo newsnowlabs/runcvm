@@ -312,6 +312,10 @@ write_userdata() {
 # beside Docker as PODMAN ($PODMAN) gives.
 # Progress: /var/log/runcvm-setup.log; outcome: /var/log/runcvm-setup.done or .failed.
 exec >/var/log/runcvm-setup.log 2>&1
+# Each traced command has the time, for reading the log. Each phase line ("=== HH:MM:SS
+# <phase>") has it too: 'launch wait' reports how long each phase took, up to the "done" line.
+PS4='+ \$(date -u +%T) '
+phase() { echo "=== \$(date -u +%T) \$*"; }
 set -x
 # First, so that nothing after it can keep the host running: the host was launched with
 # shutdown behaviour "terminate", so this poweroff terminates it.
@@ -322,11 +326,13 @@ chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys
 chmod 600 /home/ubuntu/.ssh/authorized_keys
 trap 'touch /var/log/runcvm-setup.failed' ERR
 set -e
+phase Docker
 curl -fsSL https://get.docker.com | sh
 usermod -aG docker,kvm ubuntu
 ls -l /dev/kvm
 # Ubuntu's Podman, before RunCVM's installer, which registers RunCVM with Podman where Podman is
 # installed. Short image names (e.g. alpine) resolve on Docker Hub, as under Docker.
+phase Podman
 if [ "$PODMAN" != none ]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y podman
   mkdir -p /etc/containers/registries.conf.d
@@ -337,24 +343,29 @@ fi
 echo 1 >/proc/sys/vm/compact_memory
 sysctl -w vm.nr_hugepages=\$(( 1048576 / \$(awk '/^Hugepagesize:/ {print \$2}' /proc/meminfo) ))
 grep -E '^HugePages_(Total|Free)|^Hugepagesize' /proc/meminfo
+phase checkout
 sudo -u ubuntu git init -q /home/ubuntu/runcvm
 cd /home/ubuntu/runcvm
 sudo -u ubuntu git fetch -q --depth 1 https://github.com/$REPO.git $REF
 sudo -u ubuntu git checkout -q FETCH_HEAD
 sudo -u ubuntu git log -1 --format='%H %s'
+phase build
 ./build/build.sh --tag ci
+phase install
 REPO=newsnowlabs/runcvm:ci ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
 docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
 if [ "$PODMAN" != none ]; then
   podman run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
 fi
 # The static Podman builds, each with its storage in /var/lib/containers, on the root volume.
+phase static Podman
 if [ "$PODMAN" = all ]; then
   tests/engines/podman/install-static
   for w in /usr/local/sbin/podman-*; do
     \$w run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
   done
 fi
+phase done
 touch /var/log/runcvm-setup.done
 EOF
 }
@@ -498,6 +509,12 @@ do_wait() {
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::group::Host setup log"
   ssh -i "$KEY" "${SSH_OPTS[@]}" "ubuntu@$IP" 'sudo cat /var/log/runcvm-setup.log' 2>&1
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::endgroup::"
+  # The duration of each phase before "done", from its phase line to the next.
+  echo "Host setup phases:"
+  ssh -i "$KEY" "${SSH_OPTS[@]}" "ubuntu@$IP" "sudo grep '^=== ' /var/log/runcvm-setup.log" 2>/dev/null |
+    awk '{ split($2, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; $1 = $2 = ""; sub(/^ +/, "")
+           if (n) printf "  %-16s %4ds\n", name, s - last
+           name = $0; last = s; n++ }'
   case "$state" in
     done) return 0 ;;
     failed) echo "wait: host setup failed (see its log above)" >&2 ;;
