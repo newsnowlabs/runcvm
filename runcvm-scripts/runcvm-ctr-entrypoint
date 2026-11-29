@@ -103,16 +103,16 @@ read -r DOCKER_GW_IF DOCKER_GW_IF_IP < \
 # e.g. eth0 172.25.10.1
 
 # The interface whose bridge carries RunCVM's own traffic with the VM ('docker exec', DNS, VNC): the
-# one holding the default route; or, where the container has no default route, its first macvlan
-# interface (as on a macvlan network created with no gateway), as the VM reaches RunCVM's DNS and
-# exec address on a macvlan link without a gateway (see below).
+# one holding the default route; or, where the container has no default route (as on --internal
+# networks, or a macvlan network created with no gateway), its first interface, as the VM then
+# reaches RunCVM's DNS and exec address on its link, without a gateway (see below).
 DOCKER_SVC_IF="$DOCKER_GW_IF"
 if [ -z "$DOCKER_SVC_IF" ]; then
-  DOCKER_SVC_IF=$(ip -d -json link show | jq -r '[.[] | select(.linkinfo.info_kind == "macvlan") | .ifname] | first // empty')
+  DOCKER_SVC_IF=$(ip -json link show | jq -r '[.[] | select(.ifname != "lo") | .ifname] | first // empty')
 fi
 
 if [ -z "$DOCKER_SVC_IF" ]; then
-  echo "RunCVM: Error: the container has no default route (as with --network=none, or only --internal networks) and no macvlan network; a RunCVM Container/VM needs a network that provides a default route, or a macvlan network" >&2
+  echo "RunCVM: Error: the container has no network interface (as with --network=none); a RunCVM Container/VM needs a network, over which 'docker exec' reaches the VM" >&2
   exit 1
 fi
 
@@ -315,16 +315,17 @@ if busybox grep -qE '^nameserver[[:space:]]+127\.0\.0\.11([[:space:]]|$)' /vm/et
 fi
 
 # Where the interface carrying RunCVM's own traffic with the VM ($DOCKER_SVC_IF, above) is a macvlan
-# (any mode), the VM reaches $RUNCVM_DNS_IP (dnsmasq, and the source address of 'docker exec'
-# connections) on its link: the container holds the address on that interface's bridge, so it
-# answers the VM's ARP requests for it with the bridge's MAC, and the VM gets a host route to it
-# through that interface. So the VM needs no host at the network's gateway address, which on a
-# macvlan network can be absent from the LAN, or down, nor a gateway at all. On every other network
-# the gateway is the host's own bridge, and the VM reaches $RUNCVM_DNS_IP through it. Where the VM's resolv.conf names $RUNCVM_DNS_IP as an address inherited from an outer
+# (any mode), or the container has no default route, the VM reaches $RUNCVM_DNS_IP (dnsmasq, and
+# the source address of 'docker exec' connections) on its link: the container holds the address on
+# that interface's bridge, so it answers the VM's ARP requests for it with the bridge's MAC, and the
+# VM gets a host route to it through that interface. So the VM needs no host at the network's
+# gateway address, which on a macvlan network can be absent from the LAN, or down, nor a gateway at
+# all. On every other network the gateway is the host's own bridge, and the VM reaches
+# $RUNCVM_DNS_IP through it. Where the VM's resolv.conf names $RUNCVM_DNS_IP as an address inherited from an outer
 # RunCVM VM, the VM must reach that VM's dnsmasq through the gateway, so the container does not
 # hold the address and the VM gets no route to it.
 RUNCVM_DNS_ONLINK=0
-if [ "$QEMU_BRIDGE_IF_DRIVER" = "macvlan" ]; then
+if [ "$QEMU_BRIDGE_IF_DRIVER" = "macvlan" ] || [ -z "$DOCKER_GW_IF" ]; then
   RUNCVM_DNS_ONLINK=1
   if [ "$RUNCVM_DNS" = "0" ] && busybox grep -qE "^nameserver[[:space:]]+${RUNCVM_DNS_IP//./\\.}([[:space:]]|$)" /vm/etc/resolv.conf; then
     RUNCVM_DNS_ONLINK=0

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""RunCVM Container/VMs on a Docker --internal network, which has no gateway.
+
+Two Container/VMs and a plain runc container share an --internal network, so
+none of them has a default route. Each Container/VM:
+
+- starts and answers 'docker exec' (which reaches the VM over the network);
+- has no default route, and no route off the network;
+- has RunCVM's route to its DNS address, in its 'local' routing table, and
+  none in 'main';
+- reaches the other Container/VM and the plain container by name (Docker's
+  DNS), and is reached by the plain container by name.
+
+Both Container/VMs' containers hold RunCVM's DNS address, each on its own
+bridge, and both are attached to the same Docker network, so each 'docker
+exec' and name lookup working also shows that each VM reaches its own
+container, not the other's.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import framework as t  # noqa: E402
+
+BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 120
+DNS_IP = "169.254.53.53"   # RunCVM's DNS address (RUNCVM_DNS_IP's default)
+
+network = t.unique("internal")
+t.docker("network", "create", *t.labels(), "--internal", network, check=True)
+t.cleanup_network(network)
+
+peer = t.unique("internal-peer")
+t.cleanup_container(peer)
+r = t.docker("run", "-d", "--name", peer, *t.labels(), "--network", network, "alpine", "sleep", "3600")
+t.check("a plain container starts on the --internal network", 0, r.returncode)
+
+vms = {"vm1": t.unique("internal-vm1"), "vm2": t.unique("internal-vm2")}
+started = []
+for label, vm in vms.items():
+    t.cleanup_container(vm)
+    r = t.docker("run", "-d", "--name", vm, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
+                 "--network", network, "alpine", "sleep", "3600")
+    if t.check("%s: Container/VM starts on the --internal network" % label, 0, r.returncode):
+        started.append(label)
+    else:
+        t.log(r.stdout)
+
+ready = [label for label in started
+         if t.check("%s: Container/VM boots and 'docker exec' works" % label, True,
+                    t.wait_for_exec(vms[label], BOOT_TIMEOUT))]
+peer_ready = t.check("the plain container is ready", True, t.wait_for_exec(peer, BOOT_TIMEOUT))
+
+
+def ex(name, *cmd):
+    """'docker exec NAME CMD', returning (ok, output)."""
+    r = t.docker("exec", name, *cmd)
+    return r.returncode == 0, r.stdout
+
+
+for label in ready:
+    vm = vms[label]
+    other = [v for v in vms if v != label][0]
+    ok, out = ex(vm, "sh", "-c", "ip route; echo ---; ip route show table local; echo ---; ip route get 1.1.1.1 2>&1")
+    main, local, off = (out.split("---\n") + ["", ""])[:3]
+    t.check("%s: no default route" % label, False, "default" in main)
+    t.check("%s: no route off the network" % label, True, "unreachable" in off.lower())
+    t.check("%s: RunCVM's DNS route in the 'local' table" % label, True,
+            any(line.split()[:2] == [DNS_IP, "dev"] for line in local.splitlines()))
+    t.check("%s: no DNS route in the 'main' table" % label, False, DNS_IP in main)
+
+    if other in ready:
+        t.check("%s: reaches the other Container/VM by name" % label, True,
+                ex(vm, "ping", "-c", "1", "-w", "4", vms[other])[0])
+    if peer_ready:
+        t.check("%s: reaches the plain container by name" % label, True,
+                ex(vm, "ping", "-c", "1", "-w", "4", peer)[0])
+        t.check("%s: the plain container reaches it by name" % label, True,
+                ex(peer, "ping", "-c", "1", "-w", "4", vm)[0])
+
+t.finish()
