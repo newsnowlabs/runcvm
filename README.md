@@ -593,16 +593,9 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
    - [+] Stdout and Stderr _are_ independently multiplexed so `docker exec <container> bash -c 'echo stdout; echo stderr >&2' >/tmp/stdout 2>/tmp/stderr` _does_ produce the expected result
    - [-] `docker exec <container> --- <command>` runs `<command>` in the container on the host, rather than in the VM, only where the host enables it: see [`RUNCVM_EXEC_PASSTHROUGH`](#runcvm_exec_passthrough)
 - Security
-   - [+] The processes RunCVM runs in the container on the host (QEMU, `virtiofsd`, `dnsmasq` and RunCVM's own scripts and tools) are seccomp-filtered. The workload itself runs in the VM, behind the VM's kernel, not this filter. [`RUNCVM_SECCOMP`](#runcvm_seccomp) chooses the profile:
-      - `engine` (the default): the engine's (Docker's or Podman's) default profile, with the calls those processes need beyond it also allowed: io_uring's (`io_uring_setup`, `io_uring_enter`, `io_uring_register`), for QEMU's disks, only for a Container/VM with disks ([`RUNCVM_DISKS`](#runcvm_disks)) that may use io_uring, i.e. unless `RUNCVM_DISK_AIO` is `native` or `threads` (QEMU also tries io_uring for its event loop, and without it uses epoll); the NUMA memory-policy calls (`get_mempolicy`, `set_mempolicy`, `mbind`); and `chroot`. Docker builds this profile from the capabilities the container was given, so that, e.g., `--cap-add=SYS_ADMIN` leaves `mount` and `unshare` allowed, although RunCVM's processes lack `CAP_SYS_ADMIN`.
-      - `minimal`: RunCVM's own profile, `/opt/runcvm/scripts/seccomp/profile.json`, in place of the engine's, even where the engine gives none. It allows only the calls those processes need, with io_uring's as above, and any other fails with `EPERM`, the profile's default (runc returns `ENOSYS` for system calls newer than any the profile names). As in Docker's default profile for a container without `CAP_SYS_ADMIN`, `clone` is allowed only without the flags that create namespaces, and `clone3` fails with `ENOSYS`, so that its callers fall back to `clone`. The image build makes the profile from lists in `/opt/runcvm/scripts/seccomp/`, for x86-64 and arm64: the calls those processes make across RunCVM's configurations, found by tracing them, and `virtiofsd`'s own allowlist (its seccomp filter, for the `virtiofsd` version RunCVM builds). A call made only on a path the tracing did not reach is denied, so the lists may need updating when those processes change.
-      - `unconfined`: no filter.
-      - [-] Under `engine`, `--security-opt seccomp=unconfined` and `--privileged` also leave them unconfined, as the engine then gives the container no profile, but are not supported ways to do so: their meaning for a Container/VM may change, e.g. to apply to the VM. A profile of your own (`--security-opt seccomp=<file>`) is unsupported: `engine` adds RunCVM's calls to it, and `minimal` replaces it.
-   - [+] RunCVM's processes in the container are limited to the capabilities they need, which RunCVM sets as the bounding, effective and permitted sets of the container's processes (`virtiofsd` then drops those it does not keep), whatever the container was given (`--cap-add`, `--cap-drop`, `--privileged` or `--security-opt=no-new-privileges`). [`RUNCVM_CAPS`](#runcvm_caps) chooses them:
-      - `minimal` (the default): `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_FSETID`, `CAP_MKNOD`, `CAP_SETFCAP`, `CAP_SETGID`, `CAP_SETUID` and `CAP_SYS_CHROOT` for `virtiofsd`, which serves the VM's file operations from a chroot sandbox; `CAP_NET_ADMIN` for the container's network configuration and QEMU's tap devices; and `CAP_NET_BIND_SERVICE` for `dnsmasq`'s port 53.
-      - `engine`: Docker's default capabilities and `CAP_NET_ADMIN`, added to those the container was given.
-      - [`RUNCVM_SYS_ADMIN=1`](#runcvm_sys_admin) adds `CAP_SYS_ADMIN`, whichever mode is chosen.
-      - The processes `docker exec` starts in the container, which relay each command to the VM, hold the `minimal` set, whatever the container or the exec was given.
+   - [+] The processes that RunCVM runs in the container on the host are seccomp-filtered. By default, their profile is narrower than a standard container's: see [`RUNCVM_SECCOMP`](#runcvm_seccomp). The filter does not apply to the workload, which runs in the VM.
+   - [-] `--security-opt seccomp=unconfined`, `--security-opt seccomp=<file>` and `--privileged` do not set this filter as they set a standard container's: see [`RUNCVM_SECCOMP`](#runcvm_seccomp).
+   - [+] RunCVM's processes in the container on the host hold, by default, only the capabilities they need, whatever the container was given (`--cap-add`, `--cap-drop`, `--privileged` or `--security-opt=no-new-privileges`): see [`RUNCVM_CAPS`](#runcvm_caps). The workload keeps its own capabilities under the VM's kernel.
       - [-] Other effects of the container's options remain as the engine applies them: `--privileged` still gives the container the host's devices, an unrestricted device cgroup, a writable `/sys`, and no masked paths or AppArmor profile.
    - [+] RunCVM's processes in the container, including those `docker exec` starts to relay each command to the VM, run with `no_new_privs`, whatever the container or the exec was given: executing a setuid or setgid file, or one with file capabilities, gives them no privileges they do not already hold. The workload runs under the VM's own kernel, where this does not apply.
    - [+] RunCVM's processes in the container dump no core (`RLIMIT_CORE` 0), whatever the container was given (e.g. `--ulimit core=-1`), as QEMU's core dump would hold the VM's memory. The workload runs under the VM's own kernel, whose limits apply to it.
@@ -1052,7 +1045,7 @@ Data written to a disk stays in the VM's memory until the VM's kernel writes it 
 
 #### Disk I/O
 
-QEMU accesses each disk's backing file with direct I/O (`cache=none`), bypassing the host's page cache, and asynchronously through Linux io_uring (`aio=io_uring`). RunCVM chooses the asynchronous I/O mode from `/proc` alone, without starting QEMU, and logs a warning to the container's output (`docker logs`) whenever it does not use io_uring. The container's seccomp profile allows io_uring's system calls for a Container/VM with disks, unless `RUNCVM_DISK_AIO` is `native` or `threads` (see [Security](#features-and-limitations)). Unless `RUNCVM_DISK_AIO` sets the mode, RunCVM uses `io_uring`, unless `kernel.io_uring_disabled` turns it off (2 for every process, or 1 for a process without `CAP_SYS_ADMIN`), in which case RunCVM uses Linux AIO (`aio=native`). Setting the `RUNCVM_DISK_AIO` environment variable to `io_uring`, `native` or `threads` (a pool of I/O threads, which works wherever the backing file does) forces that mode. With `native` or `threads`, the container's seccomp profile does not allow io_uring's system calls at all, as for a Container/VM with no disks.
+QEMU accesses each disk's backing file with direct I/O (`cache=none`), bypassing the host's page cache, and asynchronously through Linux io_uring (`aio=io_uring`). RunCVM chooses the asynchronous I/O mode from `/proc` alone, without starting QEMU, and logs a warning to the container's output (`docker logs`) whenever it does not use io_uring. If a Container/VM with disks has a seccomp profile and `RUNCVM_DISK_AIO` is not `native` or `threads`, the profile allows io_uring's system calls (see [`RUNCVM_SECCOMP`](#runcvm_seccomp)). Unless `RUNCVM_DISK_AIO` sets the mode, RunCVM uses `io_uring`, unless `kernel.io_uring_disabled` turns it off (2 for every process, or 1 for a process without `CAP_SYS_ADMIN`), in which case RunCVM uses Linux AIO (`aio=native`). Setting the `RUNCVM_DISK_AIO` environment variable to `io_uring`, `native` or `threads` (a pool of I/O threads, which works wherever the backing file does) forces that mode. With `native` or `threads`, the container's seccomp profile does not allow io_uring's system calls at all, as for a Container/VM with no disks.
 
 The host kernel must have io_uring compiled in (`CONFIG_IO_URING`), as every mainstream kernel since Linux 5.1 has. On a kernel built entirely without it, `kernel.io_uring_disabled` is absent and indistinguishable from a pre-6.6 kernel that supports io_uring, so RunCVM selects `io_uring` and QEMU fails to open the disk; set `RUNCVM_DISK_AIO=native` (or `threads`) on such a host.
 
@@ -1275,23 +1268,57 @@ Under software emulation (see `RUNCVM_QEMU_ACCEL`), sets the size of QEMU's cach
 
 ### RUNCVM_SECCOMP
 
-**`RUNCVM_SECCOMP=engine|minimal|unconfined`**
+**`RUNCVM_SECCOMP=engine-plus|engine|minimal|unconfined`**
 
-The seccomp filter of the processes RunCVM runs in the container on the host (QEMU, `virtiofsd`, `dnsmasq` and RunCVM's own scripts and tools); see [Features and limitations](#features-and-limitations). The workload, which runs in the VM, is unaffected either way.
+The seccomp profile of the processes that RunCVM runs in the container on the host. These are QEMU, `virtiofsd`, `dnsmasq` and RunCVM's own scripts and tools. The profile does not apply to the workload, which runs in the VM.
 
-- `engine` (the default): the engine's (Docker's or Podman's) default profile, with the few calls RunCVM's processes need beyond it also allowed. It allows slightly more than a standard container's profile.
-- `minimal`: RunCVM's own profile, which allows only the system calls those processes need, and denies any other, with `EPERM` (the profile's default error; runc returns `ENOSYS` for system calls newer than any the profile names). Its lists come from tracing those processes across RunCVM's configurations, so a call made only on a path the tracing did not reach fails with `EPERM`; report any such failure as a bug.
-- `unconfined`: no seccomp filter.
+- `engine-plus` (the default): the engine's default profile, with two changes:
+  - It allows the calls that RunCVM's processes need beyond the engine's profile, as `engine` does.
+  - It denies the calls that RunCVM's processes never make, whatever capabilities the container was given. These are the calls that would most help an attacker to reach the host from a compromised process, such as QEMU. The denied calls are:
+    - the mount API: `mount`, `umount2`, `pivot_root`, `open_tree`, `fsopen` and the rest;
+    - `unshare` and `setns`;
+    - the kernel's keyrings: `keyctl`, `add_key` and `request_key`;
+    - other processes' memory: `ptrace`, `process_vm_readv`, `process_vm_writev`, `pidfd_getfd` and `kcmp`;
+    - the host's kernel, modules, log and swap: `reboot`, `syslog`, `kexec_load`, `init_module`, `swapon` and others;
+    - `bpf`, `perf_event_open` and `userfaultfd`;
+    - file handles: `name_to_handle_at` and `open_by_handle_at`;
+    - `vmsplice` and `personality`;
+    - the NUMA memory-policy calls: `get_mempolicy`, `set_mempolicy` and `mbind`.
+
+  `/opt/runcvm/scripts/seccomp/engine-plus-deny` lists all the denied calls. As under `minimal`, `clone` is allowed only without the flags that create namespaces. A filter cannot inspect the flags of `clone3`, so `clone3` fails with `ENOSYS`, and its callers use `clone`. Thus no process can create or enter namespaces.
+
+  Docker's default profile already denies most of these calls. Podman's default profile allows many of them, such as `mount`, `unshare`, `setns` and `keyctl`. It also allows `clone3` with all flags. If a process needs a call that `engine-plus` denies, use `engine`.
+- `engine`: the engine's default profile, with the calls that RunCVM's processes need beyond it also allowed:
+  - `chroot`, for the sandbox of `virtiofsd`;
+  - io_uring's calls (`io_uring_setup`, `io_uring_enter` and `io_uring_register`), for QEMU's disks.
+
+  RunCVM allows io_uring's calls only for a Container/VM with disks ([`RUNCVM_DISKS`](#runcvm_disks)) that can use io_uring. That is, `RUNCVM_DISK_AIO` must not be `native` or `threads`. QEMU also tries io_uring for its event loop. Without io_uring, QEMU uses epoll. The engine makes this profile from the options that the container was given. Thus it can allow more calls than RunCVM's processes use.
+- `minimal`: RunCVM's own profile, `/opt/runcvm/scripts/seccomp/profile.json`. It replaces the engine's profile, and it also applies where the engine gives no profile.
+  - It allows only the calls that RunCVM's processes need, and io_uring's calls as for `engine`.
+  - Any other call fails with `EPERM`, the profile's default. For a system call that is newer than all the calls that the profile names, runc returns `ENOSYS`.
+  - `clone` is allowed only without the flags that create namespaces, and `clone3` fails with `ENOSYS`. Docker's default profile does the same for a container without `CAP_SYS_ADMIN`.
+
+  The image build makes the profile from lists in `/opt/runcvm/scripts/seccomp/`, for x86-64 and arm64. The lists contain:
+  - the calls that RunCVM's processes make across RunCVM's configurations, found by tracing the processes;
+  - the calls that the seccomp filter of `virtiofsd` allows, for the `virtiofsd` version that RunCVM builds.
+
+  The tracing can miss a call that a process makes only on a rare path. The profile denies such a call. Report such a failure as a bug.
+- `unconfined`: no seccomp profile.
+
+Under `engine-plus` and `engine`, `--security-opt seccomp=unconfined` and `--privileged` also leave RunCVM's processes with no profile. The engine then gives the container no profile. These options are not supported ways to remove the profile. Their effect on a Container/VM can change in a later version, for example to apply to the VM. A profile of your own (`--security-opt seccomp=<file>`) is not supported. `engine-plus` and `engine` change it, and `minimal` replaces it.
 
 ### RUNCVM_CAPS
 
 **`RUNCVM_CAPS=minimal|engine`**
 
-The capabilities of the processes RunCVM runs in the container on the host; see [Features and limitations](#features-and-limitations). The workload, which runs in the VM, keeps its own capabilities under the VM's kernel either way.
+The capabilities of the processes RunCVM runs in the container on the host. RunCVM sets them as the bounding, effective and permitted sets of the container's processes, and `virtiofsd` then drops those it does not keep. The workload, which runs in the VM, keeps its own capabilities under the VM's kernel either way.
 
 The processes `docker exec` starts in the container, which relay each command to the VM, hold the `minimal` capabilities whatever `RUNCVM_CAPS` is, and whatever the exec was given.
 
-- `minimal` (the default): exactly those RunCVM's processes need, whatever the container was given (`--cap-add`, `--cap-drop`, `--privileged` or `--security-opt=no-new-privileges`), with the inheritable and ambient sets empty.
+- `minimal` (the default): exactly those RunCVM's processes need, whatever the container was given (`--cap-add`, `--cap-drop`, `--privileged` or `--security-opt=no-new-privileges`), with the inheritable and ambient sets empty:
+  - `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_FSETID`, `CAP_MKNOD`, `CAP_SETFCAP`, `CAP_SETGID`, `CAP_SETUID` and `CAP_SYS_CHROOT`, for `virtiofsd`, which serves the VM's file operations from a chroot sandbox;
+  - `CAP_NET_ADMIN`, for the container's network configuration and QEMU's tap devices;
+  - `CAP_NET_BIND_SERVICE`, for `dnsmasq`'s port 53.
 - `engine`: Docker's default capabilities and `CAP_NET_ADMIN`, added to those the container was given.
 
 [`RUNCVM_SYS_ADMIN=1`](#runcvm_sys_admin) adds `CAP_SYS_ADMIN`, whichever mode is chosen.
@@ -1300,7 +1327,7 @@ The processes `docker exec` starts in the container, which relay each command to
 
 **`RUNCVM_SYS_ADMIN=1`**
 
-By default, the processes RunCVM runs in the container on the host (QEMU, `virtiofsd`, `dnsmasq`, `mke2fs` and RunCVM's scripts) lack `CAP_SYS_ADMIN`; the workload, as root under the VM's own kernel, has it there either way. This option gives those processes `CAP_SYS_ADMIN`, whether [`RUNCVM_CAPS`](#runcvm_caps) is `minimal` or `engine`, and launches `virtiofsd` with `--modcaps=+sys_admin`. `virtiofsd` can then read and write `trusted.*` extended attributes on the container's files, so the VM can use them, and overlay filesystems that depend on them, on its root filesystem and volumes. [`RUNCVM_DISKS`](#runcvm_disks) can also copy them onto the disks it prepopulates. The capability goes to all of those processes, not to `virtiofsd` and `mke2fs` alone.
+By default, the processes RunCVM runs in the container on the host (QEMU, `virtiofsd`, `dnsmasq`, `mke2fs` and RunCVM's scripts) lack `CAP_SYS_ADMIN`; the workload, as root under the VM's own kernel, has it there either way. This option gives those processes `CAP_SYS_ADMIN`, whether [`RUNCVM_CAPS`](#runcvm_caps) is `minimal` or `engine`, and launches `virtiofsd` with `--modcaps=+sys_admin`. `virtiofsd` can then read and write `trusted.*` extended attributes on the container's files, so the VM can use them, and overlay filesystems that depend on them, on its root filesystem and volumes. [`RUNCVM_DISKS`](#runcvm_disks) can also copy them onto the disks it prepopulates. The capability goes to all of those processes, not to `virtiofsd` and `mke2fs` alone. The seccomp profile limits what the capability can do. Under the default [`RUNCVM_SECCOMP=engine-plus`](#runcvm_seccomp), as under `minimal`, those processes cannot mount filesystems or create or enter namespaces. This is true under Docker and under Podman.
 
 ### RUNCVM_KERNEL_MOUNT_LIB_MODULES
 
@@ -1607,7 +1634,11 @@ In more detail, the RunCVM runtime `create` process:
       - Add a bind mount to `/vm/lib/modules/<version>` for the kernel's modules
       - Set container env vars `RUNCVM_KERNEL_PATH`, `RUNCVM_KERNEL_INITRAMFS_PATH` and `RUNCVM_KERNEL_ROOT`
    - Add device mounts for `/dev/kvm` and `/dev/net/tun`.
-   - With `RUNCVM_SECCOMP=unconfined`, remove the container's seccomp profile. Otherwise, if it has one, with `RUNCVM_SECCOMP` unset or `engine`, add to it the calls RunCVM's processes need that the engine's default may not allow (the NUMA memory-policy calls and `chroot`, and io_uring's for a Container/VM with disks unless `RUNCVM_DISK_AIO` is `native` or `threads`). With `RUNCVM_SECCOMP=minimal`, replace it with RunCVM's own, `scripts/seccomp/profile.json`, built with the image for its architecture: the system calls listed in `scripts/seccomp/<arch>` and `scripts/seccomp/virtiofsd` allowed, and io_uring's as above; any other denied with `EPERM`.
+   - Set the container's seccomp profile from `RUNCVM_SECCOMP`:
+      - With `unconfined`, remove the profile.
+      - With `engine-plus` or `engine`, or with `RUNCVM_SECCOMP` unset, if the container has a profile, add RunCVM's further calls to it. These are the calls that RunCVM's processes need and that the engine's default may not allow: `chroot`, and io_uring's calls for a Container/VM with disks if `RUNCVM_DISK_AIO` is not `native` or `threads`.
+      - With `engine-plus`, or with `RUNCVM_SECCOMP` unset, also remove the calls listed in `scripts/seccomp/engine-plus-deny`. Allow `clone` only without namespace flags, and make `clone3` fail with `ENOSYS`.
+      - With `minimal`, replace the profile with RunCVM's own, `scripts/seccomp/profile.json`. The image build makes it for its architecture. It allows the system calls listed in `scripts/seccomp/<arch>` and `scripts/seccomp/virtiofsd`, and io_uring's calls as above. It denies any other call with `EPERM`. For a system call that is newer than all the calls that the profile names, runc returns `ENOSYS`.
    - Set `/dev/shm` to the size desired for the VM's memory, set `RUNCVM_MEM_SIZE` env var accordingly, and set the container memory limit to the size plus 256Mb (a contingency for QEMU itself, along with virtiofsd, dnsmasq and other container contents)
    - Give the container exactly the capabilities RunCVM's own processes need, whatever it was given (see [Security](#features-and-limitations)), with empty inheritable and ambient sets; or, with `RUNCVM_CAPS=engine`, add Docker's default capabilities and `NET_ADMIN` to those it was given.
    - Only if requested by `--env=RUNCVM_SYS_ADMIN=1`, add the `SYS_ADMIN` capability.
