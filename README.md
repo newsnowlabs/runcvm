@@ -221,7 +221,6 @@ For example, RunCVM can launch [OpenWrt](#openwrt), and is 're-entrant', in the 
 Under way:
 
 - Native arm64 hosts, and with them Docker and Podman on macOS
-- Rootful and rootless Podman
 - Kubernetes pods as Container/VMs, through a containerd RuntimeClass
 - A stdio bridge for Container/VMs run without a terminal
 - Exit status handling for any entrypoint, through a unified bespoke init in the VM
