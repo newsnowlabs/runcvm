@@ -1,7 +1,8 @@
-# RunCVM's CI: builds RunCVM once on a GitHub-hosted runner, then runs the integration tests (by
-# default the core tier) in real Container/VMs under KVM, split across several runners, each of
-# which installs the same build. GitHub's ubuntu-24.04 runners provide nested KVM; each test job
-# opens /dev/kvm to the runner user. The test framework's selftest runs in a separate job.
+# RunCVM's CI. On GitHub's runners (the GH jobs): builds RunCVM once, then runs the integration
+# tests (by default the core tier) in real Container/VMs under KVM, split across several runners,
+# each of which installs the same build. GitHub's ubuntu-24.04 runners provide nested KVM; each
+# test job opens /dev/kvm to the runner user. The test framework's selftest runs in a separate
+# job. On an AWS Graviton bare-metal host (the AWS job): the arm64 tests under KVM (see below).
 #
 # What runs, and when:
 # - Pull requests and pushes to main run CI, except that changes to Markdown files alone
@@ -9,9 +10,9 @@
 #   request, this applies to the pull request's whole diff.
 # - A commit message containing "[skip ci]" (or "[ci skip]", "[no ci]") skips the run for a push
 #   whose latest commit it is: GitHub's own rule, for pull requests and pushes to main alike.
-# - Draft pull requests run nothing; marking one ready for review runs CI, unless earlier runs on
-#   the pull request's head commit (e.g. by hand, while it was a draft) passed every job it would
-#   run: see the engines job.
+# - Draft pull requests run nothing; marking one ready for review runs CI, except the GH jobs or
+#   the AWS job where earlier runs on the pull request's head commit (e.g. by hand, while it was
+#   a draft) passed them: see the engines job.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
 #   - ci:extended  runs the extended tier (tests/run --tier extended) in place of the core tier.
@@ -20,18 +21,24 @@
 #                  --engine podman), as a second set of shards alongside Docker's.
 #   - ci:podman:all  also runs them under the runner's Podman and under each static Podman
 #                  build pinned in tests/engines/podman/static-versions, each as a set of shards.
-#   Adding ci:extended, ci:all, ci:podman or ci:podman:all runs the integration tests; other
+#   - ci:arm64     also runs the tests on the AWS host (the AWS job), when added and at each
+#                  push while present; not for pull requests from forks, which GitHub gives no
+#                  OIDC token. ci:podman and ci:podman:all select its engines too.
+#   Adding ci:extended, ci:all, ci:podman or ci:podman:all runs the GH integration tests; adding
+#   ci:arm64 runs the AWS job; adding any ci: label but ci:skip also runs the GH arm64 job. Other
 #   labels run nothing.
-# - Nightly, on main: every tier, under Docker and under the runner's Podman, and on Saturdays
-#   (UTC) under each static Podman build too, with a build that uses no
+# - Nightly, on main, the GH jobs and the AWS job: every tier, under Docker and under the
+#   runner's Podman, and on Saturdays (UTC) under each static Podman build too, with a build that
+#   uses no
 #   cached layers and pulls its base images afresh, so that changes upstream (Alpine, Docker,
 #   the kernels' packages) that break the build or the tests show up without a commit here.
 #   GitHub disables a public repository's scheduled workflows after 60 days without activity
 #   in it, and emails before doing so; the Actions tab re-enables them. GitHub sends a scheduled
 #   run's failure notices to whoever last changed the schedule.
-# - By hand (workflow_dispatch): the tests input gives tests/run's arguments, podman also runs
-#   them under the runner's Podman (system) or under it and each static Podman build (all), and
-#   fresh_build builds as the nightly run does.
+# - By hand (workflow_dispatch), on any branch: the hosts input chooses the GH jobs, the AWS job
+#   or both; the tests input gives tests/run's arguments, podman also runs them under the
+#   runner's Podman (system) or under it and each static Podman build (all), and fresh_build
+#   builds as the nightly run does.
 # Drafts and labels act through the jobs' if: conditions, not through event filters: if CI
 # becomes a required status check, a skipped job counts as passing, whereas a run that an event
 # filter prevents leaves the check pending and blocks merging. The Markdown paths filter and
@@ -42,9 +49,26 @@
 # software emulation (TCG), where each Container/VM takes tens of seconds to start, too slow for a
 # whole tier. Its failure does not fail the run.
 #
+# The AWS job runs RunCVM's arm64 tests under KVM, on an AWS Graviton bare-metal host: EC2's
+# .metal instances have /dev/kvm. The job's runner launches the host
+# (.github/arm64-metal/launch), which builds and installs RunCVM at the commit under test; the
+# runner then runs the tests on it over SSH, in 8 shards at once, under each engine in turn,
+# gathers their results, and terminates the host. .github/arm64-metal/README.md describes the
+# AWS setup. AWS access is by OpenID Connect: the job assumes the IAM role whose ARN is the
+# repository secret AWS_ARM64_METAL_ROLE, whose trust policy admits this repository's branches
+# and its pull requests, and which may change only resources tagged as RunCVM CI's. The ARN is a
+# secret so that the public log masks the account id in it; no AWS credential is stored. The job
+# runs only in newsnowlabs/runcvm (a job's if: cannot test a secret). The log also masks the
+# runner's public address (SSH_CIDR) and the host's. The host terminates itself after
+# MAX_MINUTES, whatever happens to the job; the teardown step terminates it at the end of the
+# job, run or cancelled; and each run first reaps any host of its group left past its expiry.
+#
 # The build caches its layers in GitHub's Actions cache (buildx's gha cache, mode=max, so every
 # stage's layers), shared by all branches' runs, and read by pull requests from the base
 # branch's entries. A nightly or fresh build writes the cache without reading it.
+# Check names: 'CI / <job>', each part of a job's name separated by ' · ': the host (GH: GitHub's
+# runners; AWS: the AWS host), the architecture, then for a test job the engine and the shard
+# (e.g. 'CI / GH · amd64 · docker · 1/3').
 name: CI
 
 on:
@@ -58,6 +82,11 @@ on:
     - cron: '23 2 * * *'
   workflow_dispatch:
     inputs:
+      hosts:
+        description: where to run the tests
+        type: choice
+        options: [GH, AWS, GH and AWS]
+        default: GH
       tests:
         description: tests/run arguments (e.g. "--tier all", or tests by name)
         default: --tier core
@@ -94,13 +123,15 @@ env:
 # joins its concurrency group.
 jobs:
   selftest:
+    name: GH · selftest
     # Pull requests: not drafts, nor with ci:skip; and not for label changes, except removing
     # ci:skip, since labels select the integration tests' tier, which selftest does not use. Not
-    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
-    # engines job is skipped.
+    # when earlier runs passed the GH jobs (see the engines job); !cancelled() lets it run when
+    # the engines job is skipped.
     needs: engines
     if: >-
       needs.engines.outputs.covered != 'true' && !cancelled() &&
+      (github.event_name != 'workflow_dispatch' || inputs.hosts != 'AWS') &&
       (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
@@ -127,7 +158,8 @@ jobs:
         run: tests/selftest/run-selftest --docker
 
   build:
-    # Runs when the engines job runs, unless earlier runs passed every job (see the engines job).
+    name: GH · amd64 · build
+    # Runs when the engines job runs, unless earlier runs passed the GH jobs (see the engines job).
     # The test jobs need this one, so they run or are skipped with it.
     needs: engines
     if: needs.engines.outputs.covered != 'true'
@@ -191,26 +223,29 @@ jobs:
   # - podman-<version> for each static Podman build in tests/engines/podman/static-versions: on
   #   Saturday's (UTC) nightly run, with ci:podman:all, or by hand with the podman input all.
   # When a pull request is marked ready for review, it also finds whether earlier runs on the pull
-  # request's head commit (e.g. by hand, while it was a draft) passed every job this run would run
-  # (.github/ci-covered); if so, the other jobs are skipped.
+  # request's head commit (e.g. by hand, while it was a draft) passed the GH jobs this run would
+  # run, and the AWS job (.github/ci-covered); each that they did is skipped.
   engines:
-    # Pull requests: not drafts, nor with ci:skip; for label changes, only adding ci:extended,
-    # ci:all, ci:podman or ci:podman:all, or removing ci:skip. The build and test jobs need
-    # this one, so they run or are skipped with it.
+    name: GH · amd64 · engines
+    # By hand: unless the hosts input is AWS alone. Pull requests: not drafts, nor with ci:skip;
+    # for label changes, only adding ci:extended, ci:all, ci:podman or ci:podman:all, or removing
+    # ci:skip. The build and test jobs need this one, so they run or are skipped with it.
     if: >-
-      github.event_name != 'pull_request' || (
+      (github.event_name != 'workflow_dispatch' || inputs.hosts != 'AWS') &&
+      (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
         (github.event.action != 'labeled' ||
           github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all' ||
           github.event.label.name == 'ci:podman' || github.event.label.name == 'ci:podman:all') &&
         (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
-      )
+      ))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       list: ${{ steps.list.outputs.list }}
       covered: ${{ steps.covered.outputs.covered }}
+      covered_aws: ${{ steps.covered.outputs.covered_aws }}
     steps:
       - uses: actions/checkout@v4
       - id: list
@@ -249,6 +284,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           ENGINES: ${{ steps.list.outputs.list }}
+          AWS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:arm64') }}
         run: .github/ci-covered >>"$GITHUB_OUTPUT"
 
   test:
@@ -261,8 +297,7 @@ jobs:
     concurrency:
       group: ci-test-${{ github.ref }}-${{ matrix.engine }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # Docker's jobs keep their names (test (1/3), ...); each Podman's are named apart.
-    name: test (${{ matrix.engine != 'docker' && format('{0} ', matrix.engine) || '' }}${{ matrix.shard }}/3)
+    name: GH · amd64 · ${{ matrix.engine }} · ${{ matrix.shard }}/3
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -382,12 +417,15 @@ jobs:
           if-no-files-found: ignore
 
   arm64:
+    # One job runs every test selected, so its shard is 1/1.
+    name: GH · arm64 · docker · 1/1
     # Pull requests: as the engines job, and also for adding any other ci: label but ci:skip. Not
-    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
-    # engines job is skipped.
+    # when earlier runs passed the GH jobs (see the engines job); !cancelled() lets it run when
+    # the engines job is skipped.
     needs: engines
     if: >-
       needs.engines.outputs.covered != 'true' && !cancelled() &&
+      (github.event_name != 'workflow_dispatch' || inputs.hosts != 'AWS') &&
       (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
@@ -502,3 +540,238 @@ jobs:
           name: test-results-arm64
           path: ${{ runner.temp }}/results
           if-no-files-found: ignore
+
+  aws:
+    # The engines that the labels or inputs select, each in 8 shards at once on the one host.
+    name: AWS · arm64 · all · 1–8/8
+    # Nightly; by hand, where the hosts input includes AWS; pull requests labelled ci:arm64, not
+    # drafts, nor with ci:skip, nor from forks; for label changes, only adding ci:arm64 or
+    # removing ci:skip. Not when earlier runs passed this job (see the engines job); !cancelled()
+    # lets it run when the engines job is skipped.
+    needs: engines
+    if: >-
+      github.repository == 'newsnowlabs/runcvm' &&
+      needs.engines.outputs.covered_aws != 'true' && !cancelled() && (
+        github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' && inputs.hosts != 'GH') ||
+        (github.event_name == 'pull_request' &&
+          contains(github.event.pull_request.labels.*.name, 'ci:arm64') &&
+          !github.event.pull_request.draft &&
+          !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event.action != 'labeled' || github.event.label.name == 'ci:arm64') &&
+          (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip'))
+      )
+    # The AWS role is assumed by OpenID Connect, which needs the job's ID token.
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: ci-aws-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      SHARDS: 8
+      GROUP: ci
+      RUN: gha-${{ github.run_id }}-${{ github.run_attempt }}
+      MAX_MINUTES: 120
+      # Repeat the spot pass before falling back to on-demand, since metal capacity frees up over
+      # minutes; a nightly run can spend the extra latency.
+      SPOT_PASSES: 2
+    runs-on: ubuntu-24.04
+    # Beyond MAX_MINUTES, so that teardown still runs after the host has gone.
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      # A session long enough for the whole job; teardown refreshes it regardless.
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ARM64_METAL_ROLE }}
+          role-session-name: ${{ env.RUN }}
+          role-duration-seconds: 10800
+          aws-region: us-east-1
+
+      # PODMAN, for launch: none, system or all. ENGINES: the engines to run the tests under, in
+      # turn: docker, podman (Ubuntu's) and podman-<version> for each static build.
+      - name: Engines
+        env:
+          EVENT: ${{ github.event_name }}
+          PODMAN_INPUT: ${{ inputs.podman }}
+          LABEL_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman') }}
+          LABEL_PODMAN_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman:all') }}
+        run: |
+          podman=none
+          if [ "$EVENT" = schedule ] || [ "$LABEL_PODMAN" = true ] || [ "$PODMAN_INPUT" = system ]; then
+            podman=system
+          fi
+          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$LABEL_PODMAN_ALL" = true ] ||
+             [ "$PODMAN_INPUT" = all ]; then
+            podman=all
+          fi
+          engines=docker
+          [ "$podman" != none ] && engines+=" podman"
+          if [ "$podman" = all ]; then
+            for v in $(tests/engines/podman/install-static --list); do
+              engines+=" podman-$v"
+            done
+          fi
+          echo "Engines: $engines"
+          echo "PODMAN=$podman" >>"$GITHUB_ENV"
+          echo "ENGINES=$engines" >>"$GITHUB_ENV"
+
+      - name: SSH key and address
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -C "$RUN" -f "$RUNNER_TEMP/host-key"
+          ip=$(curl -fsS https://checkip.amazonaws.com)
+          echo "::add-mask::$ip"
+          echo "SSH_CIDR=$ip/32" >>"$GITHUB_ENV"
+
+      - name: Launch the host
+        id: launch
+        timeout-minutes: 45
+        env:
+          REAP: 1
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          LOG: ${{ runner.temp }}/launch.jsonl
+        run: PUBKEY=$(cat "$RUNNER_TEMP/host-key.pub") .github/arm64-metal/launch launch
+
+      - name: Wait for the host to build and install RunCVM
+        timeout-minutes: 60
+        env:
+          IP: ${{ steps.launch.outputs.ip }}
+          KEY: ${{ runner.temp }}/host-key
+          WAIT_MINUTES: 55
+        run: .github/arm64-metal/launch wait
+
+      # On the host, with the host's own checkout of .github/dockerhub-login. The token goes on
+      # the SSH connection's stdin, so that it is on no command line, and not in the host's
+      # user data, which the host and the AWS API can read.
+      - name: Log in to Docker Hub
+        env:
+          IP: ${{ steps.launch.outputs.ip }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          podmans=()
+          for engine in $ENGINES; do
+            case "$engine" in
+              docker) ;;
+              podman) podmans+=(podman) ;;
+              *) podmans+=("/usr/local/sbin/$engine") ;;
+            esac
+          done
+          printenv DOCKERHUB_TOKEN | ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" \
+            "ubuntu@$IP" DOCKERHUB_USERNAME="$(printf %q "$DOCKERHUB_USERNAME")" \
+            runcvm/.github/dockerhub-login "${podmans[@]}" ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+
+      - name: Integration tests (${{ env.TESTS }}, ${{ env.SHARDS }} shards, ${{ env.ENGINES }})
+        timeout-minutes: 90
+        env:
+          IP: ${{ steps.launch.outputs.ip }}
+        run: |
+          # Each engine in turn, with its results in results/<engine>. Every engine runs, whatever
+          # the outcome of the one before. A static build runs under tests/run --engine podman,
+          # with RUNCVM_TEST_PODMAN naming its script.
+          #
+          # Each Podman has image storage of its own, and every engine runs from the host's one
+          # public address. So before a Podman's shards, the host copies Docker's tagged images
+          # into that Podman's storage, and Docker Hub sees one pull of each image, not one for
+          # each engine: its rate limit for anonymous pulls otherwise refuses the last engine's.
+          # An image that fails to copy is pulled as usual, and the engine's shards still run.
+          status=0
+          for engine in $ENGINES; do
+            case "$engine" in
+              docker) run_env='' engine_opt=docker podman_cmd='' ;;
+              podman) run_env='' engine_opt=podman podman_cmd=podman ;;
+              *) run_env="RUNCVM_TEST_PODMAN=/usr/local/sbin/$engine" engine_opt=podman \
+                   podman_cmd=/usr/local/sbin/$engine ;;
+            esac
+            echo "=== $engine"
+            if [ -n "$podman_cmd" ]; then
+              ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+                -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" -o ServerAliveInterval=30 \
+                "ubuntu@$IP" bash -s -- "$podman_cmd" <<'EOF' || echo "::warning::$engine: copying Docker's images failed"
+          # Each image under its full name (e.g. docker.io/library/alpine), the name that Podman
+          # resolves a short name to. 'podman load' would name a short name localhost/<name>.
+          n=0 failed=0
+          for image in $(sudo docker images --format '{{.Repository}}:{{.Tag}}'); do
+            case "$image" in *'<none>'*) continue ;; esac
+            first=${image%%/*}
+            case "$image" in
+              */*) case "$first" in *.*|*:*|localhost) full=$image ;; *) full=docker.io/$image ;; esac ;;
+              *) full=docker.io/library/$image ;;
+            esac
+            if sudo "$1" pull -q "docker-daemon:$full" >/dev/null; then n=$((n+1)); else failed=$((failed+1)); fi
+          done
+          echo "Copied $n images from Docker to $1 ($failed failed)"
+          EOF
+            fi
+            # TESTS holds several arguments, so it is split into words.
+            # shellcheck disable=SC2086
+            ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+              -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" -o ServerAliveInterval=30 \
+              "ubuntu@$IP" $run_env bash -s -- "$SHARDS" "/home/ubuntu/results/$engine" $TESTS \
+              --engine "$engine_opt" <.github/arm64-metal/run-shards || status=1
+          done
+          exit $status
+
+      # One compressed stream, as the results are thousands of small files. The keep-alive and the
+      # timeout stop a lost connection from holding the host until it terminates itself.
+      - name: Fetch the results
+        if: always() && steps.launch.outputs.ip
+        timeout-minutes: 15
+        env:
+          IP: ${{ steps.launch.outputs.ip }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+            -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" -o ServerAliveInterval=30 \
+            "ubuntu@$IP" tar -czf - -C results . | tar -xzf - -C "$RUNNER_TEMP/results"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-aws-arm64
+          path: |
+            ${{ runner.temp }}/results
+            ${{ runner.temp }}/launch.jsonl
+          if-no-files-found: ignore
+
+      # Re-assume the role so the teardown step runs under its own session.
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: always()
+        with:
+          role-to-assume: ${{ secrets.AWS_ARM64_METAL_ROLE }}
+          role-session-name: ${{ env.RUN }}-teardown
+          aws-region: us-east-1
+
+      - name: Tear down the host
+        id: teardown
+        if: always()
+        env:
+          REGION: ${{ steps.launch.outputs.region }}
+          PRICE: ${{ steps.launch.outputs.price }}
+          LOG: ${{ runner.temp }}/launch.jsonl
+        run: .github/arm64-metal/launch teardown
+
+      # After the teardown, so that the summary gives the host's run time and its cost.
+      - name: Summarise the results
+        if: always() && steps.launch.outputs.ip
+        env:
+          HOST: >-
+            ${{ steps.launch.outputs.type }} in ${{ steps.launch.outputs.region }},
+            ${{ steps.launch.outputs.market }} at ${{ steps.launch.outputs.price }} USD/hour
+          USAGE: ${{ steps.teardown.outputs.usage }}
+        run: |
+          # Docker's summary keeps its plain title; each other engine's names the engine.
+          for engine in $ENGINES; do
+            label=$engine
+            [ "$engine" = docker ] && label=''
+            # An empty label gives summarise no ENGINE argument.
+            # shellcheck disable=SC2086
+            .github/arm64-metal/summarise "$RUNNER_TEMP/results/$engine" "$SHARDS" "$HOST${USAGE:+; $USAGE}" $label || true
+          done
