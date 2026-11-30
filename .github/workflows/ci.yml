@@ -45,7 +45,10 @@
 # The build caches its layers in GitHub's Actions cache (buildx's gha cache, mode=max, so every
 # stage's layers), shared by all branches' runs, and read by pull requests from the base
 # branch's entries. A nightly or fresh build writes the cache without reading it.
-name: CI
+# Check names: '<workflow> / <job>', each part of a name separated by ' · ': the host (GH: GitHub's
+# runners, in this workflow; AWS: arm64-metal.yml), the architecture, then for a test job the
+# engine and the shard (e.g. 'CI · GH / amd64 · docker · 1/3').
+name: CI · GH
 
 on:
   pull_request:
@@ -127,6 +130,7 @@ jobs:
         run: tests/selftest/run-selftest --docker
 
   build:
+    name: amd64 · build
     # Runs when the engines job runs, unless earlier runs passed every job (see the engines job).
     # The test jobs need this one, so they run or are skipped with it.
     needs: engines
@@ -194,6 +198,7 @@ jobs:
   # request's head commit (e.g. by hand, while it was a draft) passed every job this run would run
   # (.github/ci-covered); if so, the other jobs are skipped.
   engines:
+    name: amd64 · engines
     # Pull requests: not drafts, nor with ci:skip; for label changes, only adding ci:extended,
     # ci:all, ci:podman or ci:podman:all, or removing ci:skip. The build and test jobs need
     # this one, so they run or are skipped with it.
@@ -261,8 +266,7 @@ jobs:
     concurrency:
       group: ci-test-${{ github.ref }}-${{ matrix.engine }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # Docker's jobs keep their names (test (1/3), ...); each Podman's are named apart.
-    name: test (${{ matrix.engine != 'docker' && format('{0} ', matrix.engine) || '' }}${{ matrix.shard }}/3)
+    name: amd64 · ${{ matrix.engine }} · ${{ matrix.shard }}/3
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -382,6 +386,8 @@ jobs:
           if-no-files-found: ignore
 
   arm64:
+    # One job runs every test selected, so its shard is 1/1.
+    name: arm64 · docker · 1/1
     # Pull requests: as the engines job, and also for adding any other ci: label but ci:skip. Not
     # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
     # engines job is skipped.

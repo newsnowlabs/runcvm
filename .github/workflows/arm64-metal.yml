@@ -30,7 +30,7 @@
 # The host terminates itself after MAX_MINUTES, whatever happens to this job; the teardown
 # step terminates it at the end of the job, run or cancelled; and each run first reaps any host
 # of its group left past its expiry.
-name: arm64 metal
+name: CI · AWS
 
 on:
   pull_request:
@@ -71,6 +71,8 @@ env:
 
 jobs:
   test:
+    # The engines that the labels or inputs select, each in 8 shards at once on the one host.
+    name: arm64 · all · 1–8/8
     # Pull requests: labelled ci:arm64, not drafts, nor with ci:skip, nor from forks; for label
     # changes, only adding ci:arm64.
     if: >-

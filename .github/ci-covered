@@ -81,7 +81,7 @@ done
 
 found=''
 while IFS=$'\t' read -r name steps; do
-  [ "$name" = arm64 ] || continue
+  [ "$name" = "arm64 · docker · 1/1" ] || continue
   while IFS= read -r step; do
     case "$step" in
       "Smoke test"*) found=1 ;;
