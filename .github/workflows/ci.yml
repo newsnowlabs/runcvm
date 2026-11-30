@@ -9,7 +9,9 @@
 #   request, this applies to the pull request's whole diff.
 # - A commit message containing "[skip ci]" (or "[ci skip]", "[no ci]") skips the run for a push
 #   whose latest commit it is: GitHub's own rule, for pull requests and pushes to main alike.
-# - Draft pull requests run nothing; marking one ready for review runs CI.
+# - Draft pull requests run nothing; marking one ready for review runs CI, unless earlier runs on
+#   the pull request's head commit (e.g. by hand, while it was a draft) passed every job it would
+#   run: see the engines job.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
 #   - ci:extended  runs the extended tier (tests/run --tier extended) in place of the core tier.
@@ -73,6 +75,8 @@ on:
 
 permissions:
   contents: read
+  # .github/ci-covered reads earlier runs and their jobs.
+  actions: read
 
 env:
   # By hand: the tests input. Nightly: every tier. Pull requests: ci:all, then ci:extended, then
@@ -91,14 +95,18 @@ env:
 jobs:
   selftest:
     # Pull requests: not drafts, nor with ci:skip; and not for label changes, except removing
-    # ci:skip, since labels select the integration tests' tier, which selftest does not use.
+    # ci:skip, since labels select the integration tests' tier, which selftest does not use. Not
+    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
+    # engines job is skipped.
+    needs: engines
     if: >-
-      github.event_name != 'pull_request' || (
+      needs.engines.outputs.covered != 'true' && !cancelled() &&
+      (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
         github.event.action != 'labeled' &&
         (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
-      )
+      ))
     concurrency:
       group: ci-selftest-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -119,18 +127,10 @@ jobs:
         run: tests/selftest/run-selftest --docker
 
   build:
-    # Pull requests: not drafts, nor with ci:skip; for label changes, only adding ci:extended,
-    # ci:all, ci:podman or ci:podman:all, or removing ci:skip. The test jobs need this one, so
-    # they run or are skipped with it.
-    if: >-
-      github.event_name != 'pull_request' || (
-        !github.event.pull_request.draft &&
-        !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
-        (github.event.action != 'labeled' ||
-          github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all' ||
-          github.event.label.name == 'ci:podman' || github.event.label.name == 'ci:podman:all') &&
-        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
-      )
+    # Runs when the engines job runs, unless earlier runs passed every job (see the engines job).
+    # The test jobs need this one, so they run or are skipped with it.
+    needs: engines
+    if: needs.engines.outputs.covered != 'true'
     concurrency:
       group: ci-build-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -190,12 +190,27 @@ jobs:
   #   podman input system or all;
   # - podman-<version> for each static Podman build in tests/engines/podman/static-versions: on
   #   Saturday's (UTC) nightly run, with ci:podman:all, or by hand with the podman input all.
+  # When a pull request is marked ready for review, it also finds whether earlier runs on the pull
+  # request's head commit (e.g. by hand, while it was a draft) passed every job this run would run
+  # (.github/ci-covered); if so, the other jobs are skipped.
   engines:
-    needs: build
+    # Pull requests: not drafts, nor with ci:skip; for label changes, only adding ci:extended,
+    # ci:all, ci:podman or ci:podman:all, or removing ci:skip. The build and test jobs need
+    # this one, so they run or are skipped with it.
+    if: >-
+      github.event_name != 'pull_request' || (
+        !github.event.pull_request.draft &&
+        !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
+        (github.event.action != 'labeled' ||
+          github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all' ||
+          github.event.label.name == 'ci:podman' || github.event.label.name == 'ci:podman:all') &&
+        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       list: ${{ steps.list.outputs.list }}
+      covered: ${{ steps.covered.outputs.covered }}
     steps:
       - uses: actions/checkout@v4
       - id: list
@@ -224,6 +239,17 @@ jobs:
           list=$(printf '%s\n' "${engines[@]}" | jq -R . | jq -cs .)
           echo "Engines: $list"
           echo "list=$list" >>"$GITHUB_OUTPUT"
+
+      - id: covered
+        if: github.event.action == 'ready_for_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ENGINES: ${{ steps.list.outputs.list }}
+        run: .github/ci-covered >>"$GITHUB_OUTPUT"
 
   test:
     needs: [build, engines]
@@ -356,15 +382,19 @@ jobs:
           if-no-files-found: ignore
 
   arm64:
-    # As the build job.
+    # Pull requests: as the engines job, and also for adding any other ci: label but ci:skip. Not
+    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
+    # engines job is skipped.
+    needs: engines
     if: >-
-      github.event_name != 'pull_request' || (
+      needs.engines.outputs.covered != 'true' && !cancelled() &&
+      (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
         (github.event.action != 'labeled' ||
           (startsWith(github.event.label.name, 'ci:') && github.event.label.name != 'ci:skip')) &&
         (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
-      )
+      ))
     concurrency:
       group: ci-arm64-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

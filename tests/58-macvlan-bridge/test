@@ -79,6 +79,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import framework as t  # noqa: E402
 
 BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 120
+# How long duplicate address detection on a link-local address may take to end.
+DAD_TIMEOUT = 60 if t.ACCEL == "tcg" else 10
 
 SUBNET = "10.123.45.0/24"
 GW_IP = "10.123.45.1"      # the LAN peer, in the namespace; also the network's gateway
@@ -327,8 +329,16 @@ else:
                  "--network", network6, "--ip6", VM6_IP, "alpine", "sleep", "3600")
     if t.check("IPv6: Container/VM starts on the dual-stack macvlan network", 0, r.returncode) and \
             t.check("IPv6: Container/VM boots and 'docker exec' works", True, t.wait_for_exec(vm6, BOOT_TIMEOUT)):
-        ok, out = exec_ok(vm6, "ip", "-6", "addr", "show", "dev", "eth0")
-        link_local = [line for line in out.splitlines() if "inet6 fe80:" in line]
+        def link_local_lines():
+            return [line for line in exec_ok(vm6, "ip", "-6", "addr", "show", "dev", "eth0")[1].splitlines()
+                    if "inet6 fe80:" in line]
+
+        # The kernel makes the link-local address when runcvm-vm-init brings eth0 up, and marks it
+        # 'tentative' while duplicate address detection runs (1 to 2 seconds), as in a standard
+        # container. 'docker exec' can work before detection ends, so wait for it.
+        t.wait_for("duplicate address detection on %s's link-local address" % vm6, DAD_TIMEOUT,
+                   lambda: not any("tentative" in line for line in link_local_lines()))
+        link_local = link_local_lines()
         t.check("IPv6: Container/VM has a link-local address", True, len(link_local) == 1)
         t.check("IPv6: its link-local address passed duplicate address detection", False,
                 any("dadfailed" in line or "tentative" in line for line in link_local))
