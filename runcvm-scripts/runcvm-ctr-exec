@@ -73,7 +73,7 @@ fi
 # its listening socket, so a non-empty pid file means dbclient can connect. /.runcvm is a tmpfs
 # that the runtime creates for each start of the container, so no file here is left from an earlier
 # start; and the VM does not reboot (QEMU runs with -no-reboot). The wait does not retry dbclient,
-# so dbclient replaces this process, as before.
+# so dbclient replaces this process.
 retries=60 # 0.5 seconds each
 while ! [ -s /.runcvm/dropbear/key ] || ! [ -s /.runcvm/dropbear/dropbear.pid ] || ! load_network
 do
