@@ -261,27 +261,49 @@ def registry_unavailable(output):
     return any(sig in low for sig in REGISTRY_UNAVAILABLE_SIGNATURES)
 
 
+PULL_TIMEOUT = 600
+
+
 def pull_images(images):
-    """With --pull (RUNCVM_TEST_PULL=1), pull each image, recording a check for each, so that the
-    test boots what each tag points to upstream now; otherwise do nothing, as docker pulls an image
-    the host lacks when it is first used. A pull that fails only because the registry is unavailable
-    (see registry_unavailable) is recorded as a skip, not a failure. Returns False if any pull
-    failed for another reason."""
-    if not PULL:
-        return True
+    """Pull each image that the host lacks, or with --pull (RUNCVM_TEST_PULL=1) each image, so that
+    the test boots what each tag points to upstream now. Records a check for each image pulled. The
+    pulls run before the test's Container/VMs start, each with its own deadline (PULL_TIMEOUT), so
+    that a slow registry does not count against a Container/VM's time to boot; a test then runs its
+    Container/VMs with --pull=never. A pull that fails only because the registry is unavailable
+    (see registry_unavailable), or that does not finish by its deadline, is recorded as a skip, not
+    a failure. Returns the images that the host does not have after the pulls, for the test to skip
+    the cases that need them."""
     images = list(dict.fromkeys(images))
-    ok = True
-    for image, r in zip(images, parallel(lambda i: docker("pull", "-q", i, timeout=600), images)):
-        if r.returncode == 0:
-            check("pulled %s" % image, 0, r.returncode)
-        elif registry_unavailable(r.stdout):
+    if not PULL:
+        images = [i for i in images if docker("image", "inspect", i).returncode != 0]
+
+    def pull(image):
+        start = time.monotonic()
+        try:
+            # Without -q, the output shows the pull's progress, which the log keeps if it fails.
+            r = docker("pull", image, timeout=PULL_TIMEOUT)
+            log_detail("pull of %s: exit status %d after %ds" % (image, r.returncode, time.monotonic() - start))
+            return r
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout or ""
+            if isinstance(out, bytes):
+                out = out.decode(errors="replace")
+            return subprocess.CompletedProcess(e.cmd, 124, "timed out after %ds; output so far:\n%s"
+                                               % (PULL_TIMEOUT, out))
+
+    missing = []
+    for image, r in zip(images, parallel(pull, images)):
+        if r.returncode == 124:
+            skip_check("pulled %s" % image, "registry did not finish within %ds" % PULL_TIMEOUT)
+        elif r.returncode != 0 and registry_unavailable(r.stdout):
             skip_check("pulled %s" % image, "registry unavailable")
-            log(r.stdout)
         else:
             check("pulled %s" % image, 0, r.returncode)
+        if r.returncode != 0:
             log(r.stdout)
-            ok = False
-    return ok
+            if docker("image", "inspect", image).returncode != 0:
+                missing.append(image)
+    return missing
 
 
 def record_result(status, desc):

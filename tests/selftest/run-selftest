@@ -560,7 +560,7 @@ class RunnerTests(unittest.TestCase):
                 """)
             ft.add("u-pull-python", PY_PREAMBLE + textwrap.dedent("""\
                 t.check("PULL", os.environ["EXPECT"] == "1", t.PULL)
-                t.check("pull_images without --pull", True, t.pull_images([] if t.PULL else ["no-such/image:x"]))
+                t.check("pull_images of no images", [], t.pull_images([]))
                 t.finish()
                 """))
             for opts, env, expect in [([], {}, "0"),
