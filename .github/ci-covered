@@ -1,0 +1,98 @@
+#!/bin/bash
+# Prints "covered=true" if earlier CI runs on the pull request's head commit already passed every
+# job this run would run, and "covered=false" otherwise; ci.yml then skips its tests when a pull
+# request is marked ready for review. A failure of this script prints "covered=false", so that
+# CI runs.
+#
+# Environment:
+#   GH_TOKEN    a token that can read the repository's Actions runs
+#   REPO        owner/name
+#   RUN_ID      this run's ID, which is not counted
+#   HEAD_SHA    the pull request's head commit
+#   BASE_SHA    the base branch's commit
+#   TESTS       this run's tests/run arguments (e.g. "--tier core")
+#   ENGINES     this run's engines, as a JSON list (e.g. ["docker","podman"])
+#
+# Earlier runs count only if the head commit contains the base branch's commit: a pull request's
+# run tests the head merged into the base, and a run by hand (workflow_dispatch) tests the head
+# alone, so the two test the same files only then. Their jobs count from every successful earlier
+# run of ci.yml on the head commit, together:
+# - selftest passed;
+# - for each engine, the integration tests passed in all 3 shards, with the same tests/run
+#   arguments as this run's, or with --tier all where this run selects a tier;
+# - the arm64 job passed, with the same arguments under KVM, or with its smoke test where the
+#   runner had no KVM.
+
+set -o pipefail
+
+covered() {
+  echo "covered=$1"
+  [ -z "$2" ] || echo "ci-covered: $2" >&2
+  exit 0
+}
+
+# Succeeds if tests/run arguments $1 (an earlier run's) cover $2 (this run's).
+covers() {
+  [ "$1" = "$2" ] && return 0
+  [ "$1" = "--tier all" ] && case "$2" in "--tier "*) return 0 ;; esac
+  return 1
+}
+
+behind=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq .behind_by) ||
+  covered false "cannot compare the head with the base"
+[ "$behind" = 0 ] ||
+  covered false "the head is $behind commits behind the base: earlier runs tested other files"
+
+runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&status=success&per_page=100" \
+  --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id") ||
+  covered false "cannot list earlier runs"
+[ -n "$runs" ] || covered false "no successful earlier run on $HEAD_SHA"
+
+# One line per passed job: the job's name, a tab, and the name of each of its passed steps that
+# starts "Integration tests" or "Smoke test", tab-separated.
+jobs=''
+for run in $runs; do
+  out=$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq '
+    .jobs[] | select(.conclusion == "success")
+    | [.name] + [.steps[] | select(.conclusion == "success")
+                 | select(.name | test("^(Integration tests|Smoke test)")) | .name]
+    | join("\t")') ||
+    covered false "cannot list the jobs of run $run"
+  jobs+="$out"$'\n'
+done
+
+grep -qx 'selftest' <<<"$jobs" || covered false "no passed selftest"
+
+# The test jobs' step: "Integration tests (<arguments>, <engine>, shard <n>/3)".
+for engine in $(jq -r '.[]' <<<"$ENGINES"); do
+  for shard in 1 2 3; do
+    found=''
+    while IFS= read -r step; do
+      args=${step#Integration tests (}
+      args=${args%, "$engine", shard "$shard"/3)}
+      if [ "$args" != "$step" ] && covers "$args" "$TESTS"; then
+        found=1
+        break
+      fi
+    done < <(tr '\t' '\n' <<<"$jobs" | grep -F ", $engine, shard $shard/3)")
+    [ -n "$found" ] || covered false "no passed shard $shard/3 under $engine with $TESTS"
+  done
+done
+
+found=''
+while IFS=$'\t' read -r name steps; do
+  [ "$name" = arm64 ] || continue
+  while IFS= read -r step; do
+    case "$step" in
+      "Smoke test"*) found=1 ;;
+      "Integration tests under KVM ("*")")
+        args=${step#Integration tests under KVM (}
+        covers "${args%)}" "$TESTS" && found=1
+        ;;
+    esac
+  done < <(tr '\t' '\n' <<<"$steps")
+  [ -z "$found" ] || break
+done <<<"$jobs"
+[ -n "$found" ] || covered false "no passed arm64 job with $TESTS"
+
+covered true "earlier runs on $HEAD_SHA passed every job this run would run: skipping them"
