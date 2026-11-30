@@ -8,7 +8,7 @@ RunCVM (Run Container Virtual Machine) is an open-source Docker container runtim
 
 RunCVM:
 
-- works with plain `docker run` (and, experimentally, `podman run`): add `--runtime=runcvm`, with no changes to images or the rest of the command line;
+- works with plain `docker run` (and rootful `podman run`): add `--runtime=runcvm`, with no changes to images or the rest of the command line;
 - boots the VM from the container's own filesystem, served over virtiofs, so that images stay images, and ports, volumes and `docker exec` work as for a container;
 - boots stock distribution kernels, chosen to match the image, or a kernel of your own;
 - is a small 'wrapper' runtime around `runc`, written almost entirely in shell script, so it is easy to read and adapt.
@@ -134,8 +134,8 @@ RunCVM suits workloads that need what a container cannot give them, a whole mach
 - **Very short-lived containers in large numbers.** Each Container/VM boots a kernel, taking a few seconds, and runs a VM of its own, sized by its memory and CPU limits.
 - **Workloads that rely on container features RunCVM does not provide**, such as adding networks to, or removing them from, a running Container/VM (`docker network connect` and `disconnect`): networks may be attached before a Container/VM starts, or while it is stopped. See [Features and limitations](#features-and-limitations).
 - **Hosts without KVM.** Without KVM, a Container/VM runs only under QEMU's software emulation, which is much slower, and only when allowed to (see [`RUNCVM_QEMU_ACCEL`](#runcvm_qemu_accel)).
-- **Podman, arm64 hosts and macOS.**
-  - Podman support is experimental, and RunCVM supports only rootful Podman. See [Podman support](#podman-support).
+- **Rootless Podman, arm64 hosts and macOS.**
+  - RunCVM supports rootful Podman only. Rootless Podman is not supported. See [Podman support](#podman-support).
   - Support for arm64 hosts is experimental, in v2.0.0 pre-releases. This includes Macs with Apple M3 or later chips. See [System requirements](#system-requirements).
   - Macs with M1 or M2 chips are not supported.
 
@@ -231,7 +231,7 @@ RunCVM should run on any amd64 (x86_64) hardware (or VM) running Linux Kernel >=
 
 Support for arm64 (aarch64) hosts is experimental. Stable releases publish images for amd64 only. v2.0.0 pre-releases publish images for both amd64 and arm64. The image tag `next` is always the most recent of them: to install it on either, pass the installer `REPO=newsnowlabs/runcvm:next` (see [Installation](#installation)). To move to a newer pre-release, run the installer again with `--pull`, which pulls `next` afresh rather than reinstalling the copy already on the host: `curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh -s -- --pull`. Each pre-release also has a tag of its own, `v2.0.0-pre<N>`, listed, with what it contains, on the [Releases](https://github.com/newsnowlabs/runcvm/releases) page. Alternatively, build RunCVM on the arm64 host and install that build (see [Building](#building)). CI builds RunCVM for arm64 on GitHub's arm64 runners, which lack KVM, and runs a smoke test of a few of its tests there under software emulation; where a runner has KVM, it runs the same tests as on x86-64. RunCVM detects the host's architecture when it creates a Container/VM; `--env=RUNCVM_QEMU_ARCH=<x86_64|arm64>` overrides it.
 
-RunCVM has no other host dependencies, apart from Docker (or experimentally, Podman) and these features of the host's kernel, which the kernels of common distributions provide, built in or as modules that load on demand:
+RunCVM has no other host dependencies, apart from Docker (or rootful Podman) and these features of the host's kernel, which the kernels of common distributions provide, built in or as modules that load on demand:
 - KVM: `kvm`, with `kvm_intel` or `kvm_amd` on x86_64 (on arm64, KVM is part of `kvm` itself);
 - `tun` (`CONFIG_TUN`), for the tap device that connects the VM to the container;
 - the Linux bridge, `bridge` (`CONFIG_BRIDGE`), which RunCVM creates in each container between the tap device and the container's network interface;
@@ -248,9 +248,9 @@ Experimental arm64 support is periodically tested with KVM on AWS Graviton insta
 
 ### Podman support
 
-Podman support is experimental. RunCVM supports rootful Podman only. Rootless Podman is not supported.
+RunCVM supports rootful Podman only. Rootless Podman is not supported.
 
-The integration tests are run with rootful Podman on x86-64 hosts with KVM, running Ubuntu 24.04 LTS. These Podman versions are tested:
+The integration tests are run with rootful Podman, running Ubuntu 24.04 LTS, on x86-64 hosts with KVM and on arm64 AWS Graviton bare-metal hosts with KVM. These Podman versions are tested:
 - 4.9.3, from Ubuntu's `podman` package;
 - 5.8 and 6.2, as static builds.
 
@@ -292,7 +292,7 @@ The installation script:
     - Enables the RunCVM runtime, by setting `runtimes.runcvm.path` in `/etc/docker/daemon.json` to `/opt/runcvm/scripts/runcvm-runtime`, leaving any other runtimes there unchanged (see [Registering the runtime by hand](#registering-the-runtime-by-hand))
     - Restarts `dockerd`, if it can be detected how for your system (e.g. `systemctl restart docker`)
     - Verifies that RunCVM is recognised via `docker info`
-  - For Podman support (experimental), where Podman is installed:
+  - For Podman, where Podman is installed:
     - Registers the RunCVM runtime with Podman, in a drop-in file of its own, `/etc/containers/containers.conf.d/runcvm.conf`, leaving `/etc/containers/containers.conf` unchanged
 
 Following installation, launch a basic test RunCVM Container/VM:
@@ -325,7 +325,7 @@ Then restart `dockerd` (e.g. `sudo systemctl restart docker`), and check that Do
 docker info --format '{{.Runtimes.runcvm.Path}}'
 ```
 
-For Podman (experimental), the RunCVM runtime is an entry in the `[engine.runtimes]` table of Podman's configuration, which the installer writes to `/etc/containers/containers.conf.d/runcvm.conf`; the same entry may instead be added to that table in `/etc/containers/containers.conf`:
+For Podman, the RunCVM runtime is an entry in the `[engine.runtimes]` table of Podman's configuration, which the installer writes to `/etc/containers/containers.conf.d/runcvm.conf`; the same entry may instead be added to that table in `/etc/containers/containers.conf`:
 
 ```toml
 [engine.runtimes]
