@@ -9,7 +9,10 @@
 - 'docker top' lists RunCVM's processes in the container (QEMU and its
   helpers), not the workload's processes in the VM.
 - 'docker restart' boots the VM afresh.
-- Restart policies act on the exit status set via /.runcvm/exitcode.
+- 'docker exec' works straight after 'docker run -d' and 'docker restart', with and without
+  --init: it waits until the VM's dropbear listens.
+- Restart policies act on the Container/VM's exit status: here, its
+  entrypoint's, as the VM's PID 1.
 
 The expected values describe current behaviour. A change to it must update
 them deliberately.
@@ -90,26 +93,38 @@ def case_running():
     return results
 
 
-def case_restart():
-    name = t.unique("restart")
+def case_restart(init):
+    """'docker exec' works straight after 'docker run -d' and after 'docker restart', with no wait
+    for the VM to boot: it waits until the VM's dropbear listens. Under TCG, the VM can take longer
+    to boot than that wait allows, so the test waits first."""
+    mode = "--init" if init else "no --init"
+    name = t.unique("restart%s" % ("-init" if init else ""))
     t.cleanup_container(name)
-    r = t.docker("run", "-d", "--name", name, *t.labels(), *VM, "--init", "alpine", "sleep", "600")
-    if r.returncode != 0 or not t.wait_for_exec(name, BOOT_TIMEOUT):
-        return [("restart: Container/VM started", True, False)]
-    boot1 = t.docker("exec", name, "cat", "/proc/sys/kernel/random/boot_id").stdout.strip()
+    r = t.docker("run", "-d", "--name", name, *t.labels(), *VM, *(["--init"] if init else []),
+                 "alpine", "sleep", "600")
+    if r.returncode != 0:
+        return [("restart, %s: Container/VM started" % mode, True, False)]
+
+    def boot_id():
+        if t.ACCEL == "tcg":
+            t.wait_for_exec(name, BOOT_TIMEOUT)
+        return t.docker("exec", name, "cat", "/proc/sys/kernel/random/boot_id")
+
+    r1 = boot_id()
     rc = t.docker("restart", "-t", "30", name).returncode
-    up = t.wait_for_exec(name, BOOT_TIMEOUT)
-    boot2 = t.docker("exec", name, "cat", "/proc/sys/kernel/random/boot_id").stdout.strip()
-    return [("docker restart: exit status", 0, rc),
-            ("docker restart: 'docker exec' works afterwards", True, up),
-            ("docker restart: the VM booted afresh", True, bool(boot1) and bool(boot2) and boot1 != boot2)]
+    r2 = boot_id()
+    boot1, boot2 = r1.stdout.strip(), r2.stdout.strip()
+    return [("%s: 'docker exec' straight after 'docker run -d' (exit status)" % mode, 0, r1.returncode),
+            ("%s: docker restart: exit status" % mode, 0, rc),
+            ("%s: 'docker exec' straight after 'docker restart' (exit status)" % mode, 0, r2.returncode),
+            ("%s: docker restart: the VM booted afresh" % mode, True, bool(boot1) and bool(boot2) and boot1 != boot2)]
 
 
 def case_restart_policy():
     name = t.unique("on-failure")
     t.cleanup_container(name)
     t.docker("run", "-d", "--name", name, *t.labels(), *VM, "--restart=on-failure:2",
-             "alpine", "sh", "-c", "echo 1 >/.runcvm/exitcode")
+             "alpine", "sh", "-c", "exit 1")
 
     def state():
         return t.docker("inspect", "-f", "{{.RestartCount}} {{.State.Status}} {{.State.ExitCode}}", name).stdout.split()
@@ -119,7 +134,7 @@ def case_restart_policy():
     return [("--restart=on-failure:2: restarted twice, exit status 1", ["2", "exited", "1"], state())]
 
 
-CASES = [case_rm, case_running, case_restart, case_restart_policy]
+CASES = [case_rm, case_running, lambda: case_restart(False), lambda: case_restart(True), case_restart_policy]
 
 for results in t.parallel(lambda f: f(), CASES):
     for desc, expected, actual in results:

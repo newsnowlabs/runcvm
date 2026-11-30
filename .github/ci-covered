@@ -1,0 +1,155 @@
+#!/bin/bash
+# Finds whether earlier CI runs on a pull request's head commit already passed the jobs that this
+# run would run, so that ci.yml can skip them when the pull request is marked ready for review.
+# Prints two lines for $GITHUB_OUTPUT:
+#   covered=true|false      the GH jobs: selftest, the test jobs (and so the build), and arm64
+#   covered_aws=true|false  the AWS job, which runs only where AWS is "true"
+# Each says why on stderr. Any failure of this script prints false for both, so that CI runs.
+#
+# Environment:
+#   GH_TOKEN    a token that can read the repository's Actions runs
+#   REPO        owner/name
+#   RUN_ID      this run's ID, which is not counted
+#   HEAD_SHA    the pull request's head commit
+#   BASE_SHA    the base branch's commit
+#   TESTS       this run's tests/run arguments (e.g. "--tier core")
+#   ENGINES     this run's engines, as a JSON list (e.g. ["docker","podman"])
+#   AWS         "true" if this run would run the AWS job (the pull request is labelled ci:arm64)
+#
+# Earlier runs count only if the head commit contains the base branch's commit: a pull request's
+# run tests the head merged into the base, and a run by hand (workflow_dispatch) tests the head
+# alone, so the two test the same files only then. Each job counts from any earlier completed run
+# of ci.yml on the head commit where that job passed, whatever the run's other jobs did:
+# - GH: selftest passed; for each engine, the integration tests passed in all 3 shards, with the
+#   same tests/run arguments as this run's, or with --tier all where this run selects a tier; and
+#   the GH arm64 job passed, with the same arguments under KVM, or with its smoke test where the
+#   runner had no KVM.
+# - AWS: the AWS job passed, with the same arguments (or --tier all, as above), under every engine
+#   that this run selects.
+
+set -o pipefail
+
+# From the environment (see above).
+: "${ENGINES:?}" "${TESTS:?}"
+
+GH_ARM64_JOB="GH · arm64 · docker · 1/1"
+AWS_JOB="AWS · arm64 · all · 1–8/8"
+
+result() {
+  echo "covered=$1"
+  echo "covered_aws=$2"
+  exit 0
+}
+
+# Succeeds if tests/run arguments $1 (an earlier run's) cover $2 (this run's).
+covers() {
+  [ "$1" = "$2" ] && return 0
+  [ "$1" = "--tier all" ] && case "$2" in "--tier "*) return 0 ;; esac
+  return 1
+}
+
+behind=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq .behind_by) || {
+  echo "ci-covered: cannot compare the head with the base" >&2
+  result false false
+}
+if [ "$behind" != 0 ]; then
+  echo "ci-covered: the head is $behind commits behind the base: earlier runs tested other files" >&2
+  result false false
+fi
+
+runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&status=completed&per_page=100" \
+  --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id") || {
+  echo "ci-covered: cannot list earlier runs" >&2
+  result false false
+}
+
+# One line per passed job: the job's name, a tab, and the name of each of its passed steps that
+# starts "Integration tests" or "Smoke test", tab-separated.
+jobs=''
+for run in $runs; do
+  out=$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq '
+    .jobs[] | select(.conclusion == "success")
+    | [.name] + [.steps[] | select(.conclusion == "success")
+                 | select(.name | test("^(Integration tests|Smoke test)")) | .name]
+    | join("\t")') || {
+    echo "ci-covered: cannot list the jobs of run $run" >&2
+    result false false
+  }
+  jobs+="$out"$'\n'
+done
+
+# Prints the passed steps of each passed job named $1, one per line.
+steps_of() {
+  local name steps
+  while IFS=$'\t' read -r name steps; do
+    [ "$name" = "$1" ] && tr '\t' '\n' <<<"$steps"
+  done <<<"$jobs"
+}
+
+# Succeeds if earlier runs passed every GH job; otherwise sets $why.
+gh_covered() {
+  local engine shard step args found
+  grep -qx 'GH · selftest' <<<"$jobs" || { why="no passed selftest"; return 1; }
+  # The test jobs' step: "Integration tests (<arguments>, <engine>, shard <n>/3)".
+  for engine in $(jq -r '.[]' <<<"$ENGINES"); do
+    for shard in 1 2 3; do
+      found=''
+      while IFS= read -r step; do
+        args=${step#Integration tests (}
+        args=${args%, "$engine", shard "$shard"/3)}
+        if [ "$args" != "$step" ] && covers "$args" "$TESTS"; then
+          found=1
+          break
+        fi
+      done < <(tr '\t' '\n' <<<"$jobs" | grep -F ", $engine, shard $shard/3)")
+      [ -n "$found" ] || { why="no passed shard $shard/3 under $engine with $TESTS"; return 1; }
+    done
+  done
+  while IFS= read -r step; do
+    case "$step" in
+      "Smoke test"*) return 0 ;;
+      "Integration tests under KVM ("*")")
+        args=${step#Integration tests under KVM (}
+        covers "${args%)}" "$TESTS" && return 0
+        ;;
+    esac
+  done < <(steps_of "$GH_ARM64_JOB")
+  why="no passed GH arm64 job with $TESTS"
+  return 1
+}
+
+# Succeeds if earlier runs passed the AWS job; otherwise sets $why. Its step: "Integration tests
+# (<arguments>, <shards> shards, <engines, space-separated>)".
+aws_covered() {
+  local step rest args engines engine
+  while IFS= read -r step; do
+    rest=${step#Integration tests (}
+    rest=${rest%)}
+    args=${rest%%, * shards, *}
+    engines=" ${rest##* shards, } "
+    covers "$args" "$TESTS" || continue
+    for engine in $(jq -r '.[]' <<<"$ENGINES"); do
+      [[ "$engines" == *" $engine "* ]] || continue 2
+    done
+    return 0
+  done < <(steps_of "$AWS_JOB" | grep '^Integration tests (')
+  why="no passed AWS job with $TESTS under $(jq -r 'join(" ")' <<<"$ENGINES")"
+  return 1
+}
+
+gh=false aws=false
+if gh_covered; then
+  gh=true
+  echo "ci-covered: earlier runs on $HEAD_SHA passed every GH job this run would run: skipping them" >&2
+else
+  echo "ci-covered: GH: $why" >&2
+fi
+if [ "$AWS" = true ]; then
+  if aws_covered; then
+    aws=true
+    echo "ci-covered: earlier runs on $HEAD_SHA passed the AWS job: skipping it" >&2
+  else
+    echo "ci-covered: AWS: $why" >&2
+  fi
+fi
+result $gh $aws

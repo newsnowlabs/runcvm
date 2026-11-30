@@ -390,13 +390,13 @@ fi
 
 if [ "$RUNCVM_DNS" = "1" ]; then
   BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "udp dport 53" "DNS: deliver the VM's requests to dnsmasq")
-  NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP udp dport 53 redirect"
+  NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP udp dport 53 redirect comment \"DNS: hand the VM's requests to dnsmasq\""
 fi
 
 if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISPLAY"; then
   VNC_PORT=$((RUNCVM_QEMU_VNC_DISPLAY+5900))
   BRIDGE_RULES+=$'\n'$(divert "$QEMU_BRIDGE_IF" "$QEMU_BRIDGE_IF_IP" "tcp dport $VNC_PORT" "VNC: deliver connections to QEMU")
-  NAT_PREROUTING_RULES+=$'\n'"ip daddr $QEMU_BRIDGE_IF_IP tcp dport $VNC_PORT redirect"
+  NAT_PREROUTING_RULES+=$'\n'"ip daddr $QEMU_BRIDGE_IF_IP tcp dport $VNC_PORT redirect comment \"VNC: hand connections to QEMU\""
 fi
 
 if ! nft -f - <<_EOF_
@@ -411,7 +411,7 @@ table bridge runcvm {
   # bridge through its output hook, not its forward hook.
   chain forward {
     type filter hook forward priority filter; policy accept;
-    oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop
+    oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
     $BRIDGE_FORWARD_RULES
   }
 }
@@ -422,7 +422,7 @@ table ip runcvm {
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
-    oifname "br-$QEMU_BRIDGE_IF" ip saddr $QEMU_BRIDGE_IP tcp dport $SSHD_PORT snat to $RUNCVM_DNS_IP
+    oifname "br-$QEMU_BRIDGE_IF" ip saddr $QEMU_BRIDGE_IP tcp dport $SSHD_PORT snat to $RUNCVM_DNS_IP comment "docker exec: connect from the DNS address, whose replies the bridge rules divert"
   }
 }
 table arp runcvm {
