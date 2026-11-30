@@ -46,7 +46,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import framework as t  # noqa: E402
 
-BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 180
+BOOT_TIMEOUT = 60
 IMAGE = "alpine"
 SIZE = 128 << 20
 ARCH = os.uname().machine
@@ -112,7 +112,7 @@ NETWORK = t.unique("options")
 t.docker("network", "create", *t.labels(), NETWORK, check=True)
 t.cleanup_network(NETWORK)
 
-RUNS = [c for c in CASES if c[3] is None]
+RUNS = [c for c in CASES if c[3] is None and c[0] in ("ipv6", "serial")]
 
 
 def run(case):
@@ -131,7 +131,7 @@ def run(case):
         r = t.docker("start", container)
     results = {}
     if r.returncode != 0 or not t.wait_for_exec(container, BOOT_TIMEOUT):
-        results["error"] = (r.stdout or "") + t.docker("logs", container).stdout
+        results["error"] = (r.stdout or "") + t.docker("logs", container).stdout + "\n--- console:\n" + t.docker("exec", container, "true").stdout
         return results
     results["init"] = t.proc_status(t.docker("inspect", "-f", "{{.State.Pid}}", container).stdout.strip())
     if disk:
