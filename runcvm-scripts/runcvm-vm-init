@@ -128,6 +128,18 @@ path_decode() {
   printf -v "$1" '%b' "$2"
 }
 
+# Load the drivers of the virtual devices that this script uses below: the virtio PCI transport, the
+# NICs' driver and, where the VM has disks, the block driver. The initramfs may switch to the root
+# filesystem before its udev has loaded them, and nothing loads them after that. modprobe binds each
+# device present before it returns. A driver built into the kernel is not a module that modprobe can
+# load, so a failure here is ignored: the NIC check below, and each disk's mount, report a missing
+# device.
+VIRTIO_DRIVERS=(virtio_pci virtio_net)
+if [ -f /.runcvm/rootdisk ] || busybox grep -q '^UUID=' /.runcvm/fstab 2>/dev/null; then
+  VIRTIO_DRIVERS+=(virtio_blk)
+fi
+busybox modprobe -a -q "${VIRTIO_DRIVERS[@]}" || true
+
 # Load the kernel modules of each disk's filesystem, as listed in disk-filesystems, before any disk
 # is mounted.
 if [ -f /.runcvm/fstab ]; then
@@ -355,6 +367,8 @@ do
   # Locate the actual network device by the MAC the entrypoint gave the VM NIC and QEMU set on it.
   mac="$DOCKER_IF_VM_MAC"
   device=$(ip -json link show | jq -r --arg mac "$mac" '.[] | select(.address == $mac) | .ifname')
+  [ -n "$device" ] || \
+    vm_init_error "no network interface in the VM has MAC address $mac, which QEMU gave the NIC for the container's interface $DOCKER_IF"
 
   ip link set $device name $DOCKER_IF-tmp
 done
