@@ -1,0 +1,340 @@
+# Publishes a RunCVM release as a multi-architecture image (linux/amd64 and linux/arm64), on
+# Docker Hub (newsnowlabs/runcvm) and on GitHub's container registry (ghcr.io/newsnowlabs/runcvm),
+# from the release's git tag.
+#
+# 1. Build: each architecture builds natively, on GitHub's ubuntu-24.04 and ubuntu-24.04-arm
+#    runners, with build/build.sh, and pushes its image to the staging repository
+#    ghcr.io/newsnowlabs/runcvm/staging, as <tag>-amd64 and <tag>-arm64.
+# 2. Join: 'docker buildx imagetools create' joins them in one index, staging:<tag>.
+# 3. Test: each architecture installs RunCVM from staging:<tag> with runcvm-install-runtime.sh, as
+#    a user would. On amd64, under KVM, the package's own tests (/opt/runcvm/tests) run the core
+#    tier, in 3 shards. On arm64, a Container/VM boots (under KVM where the runner has it,
+#    otherwise under software emulation) and reports the architecture.
+# 4. Publish, only once every test passes, in the GitHub Environment 'release': copies staging:<tag>
+#    to <tag> on both registries, with the image's org.opencontainers.image.* labels as the index's
+#    annotations, then moves the channel tag on both: 'latest' for a release, 'next' for a
+#    pre-release (e.g. v2.0.0-pre10).
+# 5. For a release (not a pre-release), builds and pushes the test environment image,
+#    ghcr.io/newsnowlabs/runcvm/images/test-l1, as <tag>, 'latest' and sha-<commit>, with the
+#    published release preinstalled (tests/env/build.sh). It never includes Claude Code.
+#
+# What runs, and when:
+# - A release published on GitHub: its tag; 'next' if GitHub marks it a pre-release, else 'latest'.
+# - By hand (workflow_dispatch): the tag input names an existing git tag, and the prerelease input
+#   chooses the channel tag.
+#
+# Credentials: pushes to ghcr.io use the job's GITHUB_TOKEN (packages: write). Pushes to Docker Hub
+# use DOCKERHUB_USERNAME and DOCKERHUB_RELEASE_TOKEN, a token with write access, which are secrets
+# of the Environment 'release' alone, so that no other workflow or job can read them. Pulls during
+# the build and the tests use the repository's read-only DOCKERHUB_TOKEN, as ci.yml does.
+#
+# Check names: 'Release / <job>', each part of a job's name separated by ' · ': the host (GH:
+# GitHub's runners), the architecture, then the step (e.g. 'Release / GH · amd64 · build').
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: the git tag to release (e.g. v2.0.0)
+        required: true
+      prerelease:
+        description: move 'next' (a pre-release), not 'latest'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  CHANNEL: ${{ (github.event.release.prerelease || inputs.prerelease) && 'next' || 'latest' }}
+  STAGING: ghcr.io/newsnowlabs/runcvm/staging
+  DOCKERHUB_REPO: newsnowlabs/runcvm
+  GHCR_REPO: ghcr.io/newsnowlabs/runcvm
+
+# One release run per tag at a time; a second run for the same tag waits rather than cancelling.
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: GH · ${{ matrix.arch }} · build
+    if: github.repository == 'newsnowlabs/runcvm'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # The whole history and the tags, so that build.sh's 'git describe --tags' gives the tag
+      # itself as the image's version.
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Check the tag
+        run: |
+          [ "$(git describe --tags --exact-match)" = "$TAG" ] ||
+            { echo "::error::$TAG is not a tag on this commit"; exit 1; }
+
+      - name: Log in to Docker Hub (pulls)
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printenv GH_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # A docker-container builder, which can write an OCI image layout.
+      - uses: docker/setup-buildx-action@v3
+        id: buildx
+
+      # A fresh build, with no cache, pulling its base images afresh, as for the nightly CI run.
+      - name: Build RunCVM
+        env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          # gitlab.alpinelinux.org refuses requests from GitHub-hosted runners (HTTP 418), so the
+          # Alpine build stages use aports' GitHub mirror and Alpine's distfiles mirror.
+          time ./build/build.sh --tag "$TAG" -- \
+            --build-arg APORTS_URL=https://github.com/alpinelinux/aports.git \
+            --build-arg ALPINE_DISTFILES_MIRROR=https://distfiles.alpinelinux.org/distfiles \
+            --no-cache --pull \
+            --output "type=oci,dest=$RUNNER_TEMP/runcvm.oci.tar"
+
+      # skopeo pushes the OCI layout as it is, so the staging image keeps OCI media types, which
+      # the joined index needs for its annotations.
+      - name: Push to staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          command -v skopeo >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+          skopeo --version
+          skopeo copy --dest-creds "$GITHUB_ACTOR:$GH_TOKEN" \
+            "oci-archive:$RUNNER_TEMP/runcvm.oci.tar" "docker://$STAGING:$TAG-$ARCH"
+
+  join:
+    name: GH · join
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printenv GH_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Join the architectures
+        run: |
+          docker buildx imagetools create --tag "$STAGING:$TAG" "$STAGING:$TAG-amd64" "$STAGING:$TAG-arm64"
+          docker buildx imagetools inspect "$STAGING:$TAG"
+          platforms=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$STAGING:$TAG" |
+            jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(" ")')
+          [ "$platforms" = "amd64 arm64" ] || { echo "::error::platforms: $platforms"; exit 1; }
+
+  test-amd64:
+    name: GH · amd64 · docker · ${{ matrix.shard }}/3
+    needs: join
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Install the latest Docker release
+        run: |
+          # The runner image's Docker can lag Docker's releases; RunCVM's tests need 29.4 or later.
+          sudo apt-get remove -y moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc || true
+          curl -fsSL https://get.docker.com -o "$RUNNER_TEMP/get-docker.sh"
+          sudo sh "$RUNNER_TEMP/get-docker.sh"
+
+      - name: Log in to Docker Hub (pulls) and ghcr.io
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+          # The installer pulls the image as root, with root's Docker credentials.
+          printenv GH_TOKEN | sudo docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Open /dev/kvm to the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          [ -r /dev/kvm ] && [ -w /dev/kvm ]
+
+      - name: Install RunCVM from staging
+        run: |
+          sudo REPO="$STAGING:$TAG" ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
+          cat /opt/runcvm/VERSION
+          case "$(cat /opt/runcvm/VERSION)" in "$TAG "*) ;; *) echo "::error::not $TAG"; exit 1 ;; esac
+
+      - name: Run a Container/VM under KVM
+        run: |
+          [ "$(docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -m)" = x86_64 ]
+
+      - name: Integration tests (--tier core, docker, shard ${{ matrix.shard }}/3)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: /opt/runcvm/tests/run --tier core --shard "$SHARD/3" --results "$RUNNER_TEMP/results"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-results-amd64-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+
+  test-arm64:
+    name: GH · arm64 · docker · smoke
+    needs: join
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Log in to Docker Hub (pulls) and ghcr.io
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+          printenv GH_TOKEN | sudo docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Open /dev/kvm to the runner user, where there is one
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          else
+            echo "No /dev/kvm: the Container/VM runs under software emulation"
+          fi
+
+      - name: Install RunCVM from staging
+        run: |
+          sudo REPO="$STAGING:$TAG" ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
+          cat /opt/runcvm/VERSION
+          case "$(cat /opt/runcvm/VERSION)" in "$TAG "*) ;; *) echo "::error::not $TAG"; exit 1 ;; esac
+
+      - name: Run a Container/VM
+        timeout-minutes: 20
+        run: |
+          [ "$(docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=auto alpine uname -m)" = aarch64 ]
+
+  publish:
+    name: publish
+    needs: [test-amd64, test-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The Environment holds the Docker Hub write token; its protection rules (e.g. required
+    # reviewers) apply before this job starts.
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to Docker Hub (push) and ghcr.io
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_RELEASE_TOKEN: ${{ secrets.DOCKERHUB_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printenv DOCKERHUB_RELEASE_TOKEN | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          printenv GH_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # The index's annotations carry the image's org.opencontainers.image.* labels, from which
+      # GitHub links the ghcr.io package to this repository, as build.sh's --push does.
+      - name: Publish the tag and move the channel tag
+        run: |
+          labels=$(docker buildx imagetools inspect --format '{{json (index .Image "linux/amd64").Config.Labels}}' "$STAGING:$TAG")
+          annotations=()
+          while IFS= read -r label; do
+            annotations+=(--annotation "index:$label")
+          done < <(jq -r 'to_entries[] | select(.key | startswith("org.opencontainers.image.")) | "\(.key)=\(.value)"' <<<"$labels")
+          [ ${#annotations[@]} -gt 0 ] || { echo "::error::no org.opencontainers.image.* labels"; exit 1; }
+          for repo in "$DOCKERHUB_REPO" "$GHCR_REPO"; do
+            docker buildx imagetools create "${annotations[@]}" \
+              --tag "$repo:$TAG" --tag "$repo:$CHANNEL" "$STAGING:$TAG"
+            docker buildx imagetools inspect "$repo:$TAG"
+          done
+          echo "Published $TAG and moved $CHANNEL on $DOCKERHUB_REPO and $GHCR_REPO" >>"$GITHUB_STEP_SUMMARY"
+
+  test-l1:
+    name: GH · amd64 · test-l1
+    needs: publish
+    if: github.event.release.prerelease != true && inputs.prerelease != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      # tests/env/build.sh --push needs Docker's containerd image store, for the annotations.
+      - name: Use Docker's containerd image store
+        run: |
+          conf=/etc/docker/daemon.json
+          { [ -s "$conf" ] && sudo cat "$conf" || echo '{}'; } |
+            jq '.features["containerd-snapshotter"] = true' | sudo tee "$conf.new" >/dev/null
+          sudo mv "$conf.new" "$conf"
+          sudo systemctl restart docker
+          docker info --format '{{json .DriverStatus}}'
+
+      - name: Log in to Docker Hub (pulls) and ghcr.io
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+          printenv GH_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # No CLAUDE_CODE_VERSION build argument: the published image never includes Claude Code.
+      - name: Build and push test-l1
+        run: tests/env/build.sh --tag "$TAG" --tag latest --runcvm-image "$DOCKERHUB_REPO:$TAG" --push
