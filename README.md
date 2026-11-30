@@ -224,7 +224,6 @@ Under way:
 - Rootful and rootless Podman
 - Kubernetes pods as Container/VMs, through a containerd RuntimeClass
 - A stdio bridge for Container/VMs run without a terminal
-- Exit status handling for any entrypoint, through a unified bespoke init in the VM
 
 ## System requirements
 
