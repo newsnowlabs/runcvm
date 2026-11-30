@@ -132,14 +132,22 @@ def docker(*args, check=False, timeout=None, capture=True, input=None):
     'docker exec', and 'docker run' not detached, have EXEC_TIMEOUT, after which the command is
     stopped and its result has exit status 124 (raising subprocess.CalledProcessError with
     check=True), with whatever it had written.
+    Should a 'docker start', 'stop' or 'restart' fail, its exit status and output are logged as
+    a detail, because tests check only its exit status.
     """
     cmd = ("docker",) + tuple(args)
     out = subprocess.PIPE if capture else None
     if timeout is not None or not _has_deadline(cmd):
-        return subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT if capture else None,
-                              universal_newlines=True, check=check, timeout=timeout, input=input)
-    r = _run(cmd, stdout=out, stderr=subprocess.STDOUT if capture else None, universal_newlines=True,
-             input=input)
+        r = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT if capture else None,
+                           universal_newlines=True, timeout=timeout, input=input)
+    else:
+        r = _run(cmd, stdout=out, stderr=subprocess.STDOUT if capture else None,
+                 universal_newlines=True, input=input)
+    if r.returncode != 0 and args and args[0] in ("start", "stop", "restart"):
+        log_detail("'%s' exited with status %d%s" % (" ".join(cmd), r.returncode,
+                                                     ", writing:" if (r.stdout or "").strip() else ""))
+        for line in (r.stdout or "").strip().splitlines():
+            log_detail("  " + line)
     if check and r.returncode != 0:
         raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout)
     return r
