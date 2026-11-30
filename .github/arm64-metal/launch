@@ -1,7 +1,7 @@
 #!/bin/bash
 # Launches, waits for and tears down an AWS Graviton bare-metal host for RunCVM's arm64 tests:
 # a .metal instance, which has /dev/kvm, so that RunCVM's Container/VMs run there under KVM.
-# GitHub Actions runs it (.github/workflows/arm64-metal.yml), and so can a maintainer, by hand.
+# GitHub Actions runs it (the AWS job in .github/workflows/ci.yml), and so can a maintainer, by hand.
 #
 # It launches spot capacity, choosing where by AWS's spot placement score (how likely a pool is
 # to have capacity and run without interruption) and then by price: the AZs AWS scores highest

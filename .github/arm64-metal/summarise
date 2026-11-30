@@ -26,7 +26,7 @@ def main(argv):
     results_dir, shards = argv[1], int(argv[2])
     host = argv[3] if len(argv) > 3 else ""
     engine = argv[4] if len(argv) > 4 else ""
-    title = "CI · AWS / arm64" + (" · %s" % engine if engine else "")
+    title = "CI / AWS · arm64" + (" · %s" % engine if engine else "")
     tests, problems = [], []
     for i in range(1, shards + 1):
         path = os.path.join(results_dir, "shard-%d" % i, "results.json")
