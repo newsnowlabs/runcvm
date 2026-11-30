@@ -49,9 +49,22 @@ Optional per-test metadata files, in each test directory:
                     RunCVM's package is installed at /opt/runcvm (for tests
                     that run its scripts and tools without a VM, in runc
                     containers, so in stand-in mode too)
+              docker
+                    the engine is Docker (for tests of Docker's own features,
+                    e.g. swarm mode, which Podman lacks)
               docker>=<major>.<minor>
                     dockerd's version is at least <major>.<minor>, e.g.
                     docker>=29.0
+
+Container engine (--engine docker|podman, or RUNCVM_TEST_ENGINE; default
+docker). With podman, tests/engines/podman goes first in PATH, so that the
+runner's and the tests' 'docker' commands run rootful Podman (through sudo
+when not root), and RunCVM must be registered with Podman (as
+runcvm-install-runtime.sh does, in /etc/containers/containers.conf.d/runcvm.conf). Tests see RUNCVM_TEST_ENGINE, and
+'docker>=<major>.<minor>' requirements are not met. RUNCVM_TEST_PODMAN names
+the Podman executable to run, without arguments (default: podman), e.g. a
+script that runs another Podman installation with its own configuration. The
+results record the engine and, unless --no-preflight, its version.
 
 Stand-in mode (--mock, or RUNCVM_TEST_MOCK=1) runs tests with a standard
 runtime (runc, unless --runtime or a non-RunCVM $RUNTIME is given) in place
@@ -85,12 +98,12 @@ a test that sets the same variable or option keeps its own value; tests that
 check the VM's size against its defaults leave out the size. Fewer Container/VMs at once (RUNCVM_TEST_JOBS) also lightens the
 load on a small host.
 
-Image refresh (--pull, or RUNCVM_TEST_PULL=1): tests pull the images they boot
-before using them (Python framework helper pull_images), so that a tag that
-upstream re-points to new images, such as alpine:3.24 or fedora:45 at each
-rebuild, is tested as published now. Without it, docker pulls an image only if
-the host has no copy, so a host goes on testing the copy it first pulled, and
-runs need no network access for images already present. Tests see
+Image refresh (--pull, or RUNCVM_TEST_PULL=1): tests that pull the images they
+boot before using them (Python framework helper pull_images) pull every image,
+so that a tag that upstream re-points to new images, such as alpine:3.24 or
+fedora:45 at each rebuild, is tested as published now. Without it, they pull
+only the images the host lacks, so a host goes on testing the copy it first
+pulled, and runs need no network access for images already present. Tests see
 RUNCVM_TEST_PULL=1 or 0.
 
 Detail lines (framework helper log_detail) record step-by-step progress, such
@@ -121,7 +134,7 @@ import xml.etree.ElementTree as ET
 
 SKIP_CODE = 77
 TIERS = ("core", "extended")
-KNOWN_REQUIREMENTS = ("vm", "kvm", "ipv6", "runcvm-package")
+KNOWN_REQUIREMENTS = ("vm", "kvm", "ipv6", "docker", "runcvm-package")
 DOCKER_VERSION_REQUIREMENT = re.compile(r"^docker>=(\d+)\.(\d+)$")
 ACCELS = ("kvm", "auto", "tcg")
 DEFAULT_TIMEOUT = 1800
@@ -212,7 +225,11 @@ def package_version():
 
 class Environment:
     def __init__(self, runtime, mock, run_id, use_docker, accel=None, tcg_cases=False, pull=False,
-                 vm_env=(), vm_cpus=None, vm_memory=None):
+                 vm_env=(), vm_cpus=None, vm_memory=None, engine="docker"):
+        self.engine = engine
+        # The engine's version (Podman's, or dockerd's), recorded with the results once
+        # preflight has read it
+        self.engine_version = "unknown"
         self.runtime = runtime
         # The RunCVM package installed on this host, recorded with the results
         self.package = package_version()
@@ -230,8 +247,22 @@ class Environment:
         self._probe_notes = {}  # requirement -> why it is unmet, where known
 
     def preflight(self):
-        if docker("info", "--format", "{{json .ServerVersion}}").returncode != 0:
+        if self.engine == "podman":
+            # Podman's info names only its default OCI runtime, not those in containers.conf, so
+            # a runtime that Podman cannot find shows as failing tests rather than here.
+            r = docker("info", "--format", "{{.Version.Version}}")
+            if r.returncode != 0:
+                raise HarnessError("cannot run rootful Podman ('podman info' failed: %s)"
+                                   % (r.stderr.strip().splitlines() or ["?"])[-1])
+            self.engine_version = r.stdout.strip() or "unknown"
+            return
+        r = docker("info", "--format", "{{json .ServerVersion}}")
+        if r.returncode != 0:
             raise HarnessError("cannot reach the Docker daemon ('docker info' failed)")
+        try:
+            self.engine_version = json.loads(r.stdout) or "unknown"
+        except ValueError:
+            pass
         r = docker("info", "--format", "{{json .Runtimes}}")
         try:
             runtimes = json.loads(r.stdout or "{}")
@@ -260,6 +291,11 @@ class Environment:
                 return True
             self._probe_notes[req] = "not installed at /opt/runcvm"
             return False
+        if req == "docker":
+            if self.engine != "docker":
+                self._probe_notes[req] = "the engine is %s, not Docker" % self.engine
+                return False
+            return True
         if req == "ipv6":
             if not self.use_docker:
                 return False
@@ -278,6 +314,9 @@ class Environment:
         m = DOCKER_VERSION_REQUIREMENT.match(req)
         if m:
             if not self.use_docker:
+                return False
+            if self.engine != "docker":
+                self._probe_notes[req] = "the engine is %s, not Docker" % self.engine
                 return False
             r = docker("info", "--format", "{{.ServerVersion}}")
             version = (r.stdout or "").strip()
@@ -399,6 +438,7 @@ def run_test(test, env, logs_dir, kill_after, verbose=False):
     child_env = dict(os.environ)
     child_env.update({
         "RUNTIME": env.runtime,
+        "RUNCVM_TEST_ENGINE": env.engine,
         "RUNCVM_TEST_MOCK": "1" if env.mock else "0",
         "RUNCVM_TEST_ACCEL": env.accel or "",
         "RUNCVM_TEST_TCG_CASES": "1" if env.tcg_cases else "0",
@@ -532,7 +572,8 @@ def write_junit(path, results, env, logs_dir):
     for r in results:
         suite = ET.SubElement(root, "testsuite", name=r.test.name, time=str(r.duration))
         props = ET.SubElement(suite, "properties")
-        for k, v in [("runtime", env.runtime), ("package", env.package), ("mock", "1" if env.mock else "0"),
+        for k, v in [("engine", env.engine), ("engine_version", env.engine_version),
+                     ("runtime", env.runtime), ("package", env.package), ("mock", "1" if env.mock else "0"),
                      ("accel", env.accel or ""), ("tcg_cases", "1" if env.tcg_cases else "0"),
                      ("pull", "1" if env.pull else "0"), ("vm_env", " ".join(env.vm_env)),
                      ("vm_cpus", env.vm_cpus or ""), ("vm_memory", env.vm_memory or ""), ("tier", r.test.tier), ("requires", " ".join(r.test.requires))] + r.params:
@@ -557,7 +598,8 @@ def write_junit(path, results, env, logs_dir):
 
 def write_json(path, results, env, tier, status_code, running):
     data = {
-        "run_id": env.run_id, "runtime": env.runtime, "package": env.package, "mock": env.mock, "accel": env.accel,
+        "run_id": env.run_id, "engine": env.engine, "engine_version": env.engine_version,
+        "runtime": env.runtime, "package": env.package, "mock": env.mock, "accel": env.accel,
         "tcg_cases": env.tcg_cases, "pull": env.pull, "vm_env": env.vm_env, "vm_cpus": env.vm_cpus,
         "vm_memory": env.vm_memory, "tier": tier,
         "complete": status_code is not None, "running": running, "status": status_code,
@@ -578,13 +620,13 @@ def write_results(results_dir, logs_dir, results, env, args, selected, status_co
     progress, with the test named by 'running' (if any) under way. Each file is written to a
     temporary name and renamed into place, so that a reader never sees a partly written file."""
     counts = {s: sum(1 for r in results if r.status == s) for s in ("pass", "fail", "timeout", "skip")}
-    header = ("run id: %s; runtime: %s; package: %s; mock: %d; accel: %s; tcg cases: %d; pull: %d; "
-              "vm env: %s; vm cpus: %s; vm memory: %s; tier: %s") % (
-        env.run_id, env.runtime, env.package, int(args.mock), args.accel or "default", int(env.tcg_cases),
+    header = ("run id: %s; engine: %s %s; runtime: %s; package: %s; mock: %d; accel: %s; tcg cases: %d; "
+              "pull: %d; vm env: %s; vm cpus: %s; vm memory: %s; tier: %s") % (
+        env.run_id, env.engine, env.engine_version, env.runtime, env.package, int(args.mock), args.accel or "default", int(env.tcg_cases),
         int(env.pull), " ".join(env.vm_env) or "none", env.vm_cpus or "default", env.vm_memory or "default",
         args.tier)
 
-    lines = ["RunCVM package: %s" % env.package, ""]
+    lines = ["RunCVM package: %s" % env.package, "Engine: %s %s" % (env.engine, env.engine_version), ""]
     lines += ["%-8s %-32s %5ss  %s" % (r.status.upper(), r.test.name, r.duration, r.reason) for r in results]
     if running:
         lines.append("%-8s %s" % ("RUNNING", running))
@@ -659,7 +701,7 @@ def parse_args(argv):
         description="Run RunCVM integration tests. TEST may be a test directory name "
                     "(e.g. 10-user-workdir) or a shell pattern (e.g. '1*'). With no TEST, "
                     "all tests in the selected tier run.",
-        epilog="Environment: RUNTIME, RUNCVM_TEST_MOCK, RUNCVM_TEST_ACCEL, RUNCVM_TEST_TCG_CASES, "
+        epilog="Environment: RUNTIME, RUNCVM_TEST_ENGINE, RUNCVM_TEST_MOCK, RUNCVM_TEST_ACCEL, RUNCVM_TEST_TCG_CASES, "
                "RUNCVM_TEST_PULL, RUNCVM_TEST_VM_ENV, RUNCVM_TEST_CPUS, RUNCVM_TEST_MEMORY, "
                "RUNCVM_TEST_EXEC_TIMEOUT (seconds each 'docker exec', and 'docker run' not detached, may "
                "take in a test; default 60, or 300 with --accel tcg), "
@@ -677,6 +719,10 @@ def parse_args(argv):
     p.add_argument("-d", "--dir", default=here, help="tests directory (default: this script's directory)")
     p.add_argument("--runtime", default=None,
                    help="container runtime under test (default: $RUNTIME, else runcvm; runc with --mock)")
+    p.add_argument("--engine", choices=("docker", "podman"),
+                   default=os.environ.get("RUNCVM_TEST_ENGINE") or "docker",
+                   help="container engine whose CLI runs the tests: docker (default), or rootful "
+                        "podman, through its Docker-compatible CLI")
     p.add_argument("--mock", action="store_true", default=truthy(os.environ.get("RUNCVM_TEST_MOCK")),
                    help="stand-in mode: use a standard runtime and skip tests requiring 'vm'")
     p.add_argument("--accel", choices=ACCELS, default=os.environ.get("RUNCVM_TEST_ACCEL") or None,
@@ -760,13 +806,16 @@ def main(argv):
         raise HarnessError("no tests selected (tier '%s'%s)"
                            % (args.tier, ", patterns: " + " ".join(args.tests) if args.tests else ""))
 
+    if args.engine == "podman":
+        os.environ["PATH"] = os.path.join(tests_dir, "engines", "podman") + os.pathsep + os.environ.get("PATH", "")
     env = Environment(runtime, args.mock, run_id, use_docker=not args.no_preflight, accel=args.accel,
                       tcg_cases=args.tcg_cases, pull=args.pull, vm_env=args.vm_env, vm_cpus=args.vm_cpus,
-                      vm_memory=args.vm_memory)
+                      vm_memory=args.vm_memory, engine=args.engine)
     if not args.no_preflight:
         env.preflight()
 
-    results_dir = args.results or os.path.join(os.environ.get("TMPDIR", "/tmp"), "runcvm-tests", run_id)
+    # Absolute, as each test runs in its own directory and writes to it (e.g. its params).
+    results_dir = os.path.abspath(args.results or os.path.join(os.environ.get("TMPDIR", "/tmp"), "runcvm-tests", run_id))
     logs_dir = os.path.join(results_dir, "logs")
     try:
         os.makedirs(logs_dir, exist_ok=True)
@@ -778,6 +827,7 @@ def main(argv):
 
     say("Running RunCVM integration tests")
     say("  run id:   %s" % run_id)
+    say("  engine:   %s %s" % (args.engine, env.engine_version))
     say("  runtime:  %s%s" % (runtime, " (stand-in mode)" if args.mock else ""))
     say("  package:  %s (%s)" % (env.package, PACKAGE_DIR))
     say("  accel:    %s" % (args.accel or "(RunCVM default)"))

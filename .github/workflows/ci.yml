@@ -9,20 +9,29 @@
 #   request, this applies to the pull request's whole diff.
 # - A commit message containing "[skip ci]" (or "[ci skip]", "[no ci]") skips the run for a push
 #   whose latest commit it is: GitHub's own rule, for pull requests and pushes to main alike.
-# - Draft pull requests run nothing; marking one ready for review runs CI.
+# - Draft pull requests run nothing; marking one ready for review runs CI, unless earlier runs on
+#   the pull request's head commit (e.g. by hand, while it was a draft) passed every job it would
+#   run: see the engines job.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
 #   - ci:extended  runs the extended tier (tests/run --tier extended) in place of the core tier.
 #   - ci:all       runs every tier (tests/run --tier all); it takes precedence over ci:extended.
-#   Adding ci:extended or ci:all runs the integration tests; other labels run nothing.
-# - Nightly, on main: every tier, with a build that uses no cached layers and pulls its base
-#   images afresh, so that changes upstream (Alpine, Docker, the kernels' packages) that break
-#   the build or the tests show up without a commit here. GitHub disables a public repository's
-#   scheduled workflows after 60 days without activity in it, and emails before doing so; the
-#   Actions tab re-enables them. GitHub sends a scheduled run's failure notices to whoever last
-#   changed the schedule.
-# - By hand (workflow_dispatch): the tests input gives tests/run's arguments, and fresh_build
-#   builds as the nightly run does.
+#   - ci:podman    also runs the same tests under the runner's rootful Podman (tests/run
+#                  --engine podman), as a second set of shards alongside Docker's.
+#   - ci:podman:all  also runs them under the runner's Podman and under each static Podman
+#                  build pinned in tests/engines/podman/static-versions, each as a set of shards.
+#   Adding ci:extended, ci:all, ci:podman or ci:podman:all runs the integration tests; other
+#   labels run nothing.
+# - Nightly, on main: every tier, under Docker and under the runner's Podman, and on Saturdays
+#   (UTC) under each static Podman build too, with a build that uses no
+#   cached layers and pulls its base images afresh, so that changes upstream (Alpine, Docker,
+#   the kernels' packages) that break the build or the tests show up without a commit here.
+#   GitHub disables a public repository's scheduled workflows after 60 days without activity
+#   in it, and emails before doing so; the Actions tab re-enables them. GitHub sends a scheduled
+#   run's failure notices to whoever last changed the schedule.
+# - By hand (workflow_dispatch): the tests input gives tests/run's arguments, podman also runs
+#   them under the runner's Podman (system) or under it and each static Podman build (all), and
+#   fresh_build builds as the nightly run does.
 # Drafts and labels act through the jobs' if: conditions, not through event filters: if CI
 # becomes a required status check, a skipped job counts as passing, whereas a run that an event
 # filter prevents leaves the check pending and blocks merging. The Markdown paths filter and
@@ -52,6 +61,13 @@ on:
       tests:
         description: tests/run arguments (e.g. "--tier all", or tests by name)
         default: --tier core
+      podman:
+        description: >-
+          also run the tests under rootful Podman: the runner's (system), or the runner's and each
+          static build in tests/engines/podman/static-versions (all)
+        type: choice
+        options: [none, system, all]
+        default: none
       fresh_build:
         description: build without cached layers, pulling base images afresh (as nightly)
         type: boolean
@@ -59,6 +75,8 @@ on:
 
 permissions:
   contents: read
+  # .github/ci-covered reads earlier runs and their jobs.
+  actions: read
 
 env:
   # By hand: the tests input. Nightly: every tier. Pull requests: ci:all, then ci:extended, then
@@ -77,14 +95,18 @@ env:
 jobs:
   selftest:
     # Pull requests: not drafts, nor with ci:skip; and not for label changes, except removing
-    # ci:skip, since labels select the integration tests' tier, which selftest does not use.
+    # ci:skip, since labels select the integration tests' tier, which selftest does not use. Not
+    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
+    # engines job is skipped.
+    needs: engines
     if: >-
-      github.event_name != 'pull_request' || (
+      needs.engines.outputs.covered != 'true' && !cancelled() &&
+      (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
         github.event.action != 'labeled' &&
         (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
-      )
+      ))
     concurrency:
       group: ci-selftest-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -92,21 +114,23 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+
       - name: Test framework selftest
         run: tests/selftest/run-selftest --docker
 
   build:
-    # Pull requests: not drafts, nor with ci:skip; for label changes, only adding ci:extended
-    # or ci:all, or removing ci:skip. The test jobs need this one, so they run or are skipped
-    # with it.
-    if: >-
-      github.event_name != 'pull_request' || (
-        !github.event.pull_request.draft &&
-        !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
-        (github.event.action != 'labeled' ||
-          github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all') &&
-        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
-      )
+    # Runs when the engines job runs, unless earlier runs passed every job (see the engines job).
+    # The test jobs need this one, so they run or are skipped with it.
+    needs: engines
+    if: needs.engines.outputs.covered != 'true'
     concurrency:
       group: ci-build-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -114,6 +138,14 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
 
       # A docker-container builder: the docker driver, which docker build uses by default, cannot
       # export a cache.
@@ -152,16 +184,85 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  # The engines that the test job runs the tests under, as a JSON list for its matrix:
+  # - docker, always;
+  # - podman (the runner's Podman): nightly, with ci:podman or ci:podman:all, or by hand with the
+  #   podman input system or all;
+  # - podman-<version> for each static Podman build in tests/engines/podman/static-versions: on
+  #   Saturday's (UTC) nightly run, with ci:podman:all, or by hand with the podman input all.
+  # When a pull request is marked ready for review, it also finds whether earlier runs on the pull
+  # request's head commit (e.g. by hand, while it was a draft) passed every job this run would run
+  # (.github/ci-covered); if so, the other jobs are skipped.
+  engines:
+    # Pull requests: not drafts, nor with ci:skip; for label changes, only adding ci:extended,
+    # ci:all, ci:podman or ci:podman:all, or removing ci:skip. The build and test jobs need
+    # this one, so they run or are skipped with it.
+    if: >-
+      github.event_name != 'pull_request' || (
+        !github.event.pull_request.draft &&
+        !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
+        (github.event.action != 'labeled' ||
+          github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all' ||
+          github.event.label.name == 'ci:podman' || github.event.label.name == 'ci:podman:all') &&
+        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+      covered: ${{ steps.covered.outputs.covered }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        env:
+          EVENT: ${{ github.event_name }}
+          PODMAN_INPUT: ${{ inputs.podman }}
+          LABEL_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman') }}
+          LABEL_PODMAN_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman:all') }}
+        run: |
+          system='' static=''
+          if [ "$EVENT" = schedule ] || [ "$LABEL_PODMAN" = true ] || [ "$LABEL_PODMAN_ALL" = true ] ||
+             [ "$PODMAN_INPUT" = system ] || [ "$PODMAN_INPUT" = all ]; then
+            system=1
+          fi
+          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$LABEL_PODMAN_ALL" = true ] ||
+             [ "$PODMAN_INPUT" = all ]; then
+            static=1
+          fi
+          engines=(docker)
+          [ -n "$system" ] && engines+=(podman)
+          if [ -n "$static" ]; then
+            for v in $(tests/engines/podman/install-static --list); do
+              engines+=("podman-$v")
+            done
+          fi
+          list=$(printf '%s\n' "${engines[@]}" | jq -R . | jq -cs .)
+          echo "Engines: $list"
+          echo "list=$list" >>"$GITHUB_OUTPUT"
+
+      - id: covered
+        if: github.event.action == 'ready_for_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ENGINES: ${{ steps.list.outputs.list }}
+        run: .github/ci-covered >>"$GITHUB_OUTPUT"
+
   test:
-    needs: build
+    needs: [build, engines]
     strategy:
       fail-fast: false
       matrix:
+        engine: ${{ fromJSON(needs.engines.outputs.list) }}
         shard: [1, 2, 3]
     concurrency:
-      group: ci-test-${{ github.ref }}-${{ matrix.shard }}
+      group: ci-test-${{ github.ref }}-${{ matrix.engine }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    name: test (${{ matrix.shard }}/3)
+    # Docker's jobs keep their names (test (1/3), ...); each Podman's are named apart.
+    name: test (${{ matrix.engine != 'docker' && format('{0} ', matrix.engine) || '' }}${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -174,6 +275,17 @@ jobs:
           curl -fsSL https://get.docker.com -o "$RUNNER_TEMP/get-docker.sh"
           # get-docker.sh enables and starts the daemon itself, and checks it with 'docker version'.
           sudo sh "$RUNNER_TEMP/get-docker.sh"
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          PODMAN: ${{ matrix.engine != 'docker' && 'podman' || '' }}
+        run: |
+          # Under a Podman engine, the runner's Podman also logs in, for every Podman on the runner.
+          # shellcheck disable=SC2086
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login $PODMAN ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
 
       - name: Runner facts
         run: |
@@ -190,6 +302,16 @@ jobs:
           ls -l /dev/kvm
           [ -r /dev/kvm ] && [ -w /dev/kvm ]
 
+      - name: Reserve 1 GiB of hugepages
+        # For RUNCVM_HUGETLB=1's case in tests/60-option-matrix, which needs 1 GiB of free
+        # hugepages and is skipped without them, as it is where the kernel, with memory
+        # fragmented, reserves fewer than asked; compacting memory first makes that less likely.
+        run: |
+          size_kb=$(awk '/^Hugepagesize:/ {print $2}' /proc/meminfo)
+          echo 1 | sudo tee /proc/sys/vm/compact_memory >/dev/null
+          sudo sysctl -w vm.nr_hugepages=$(( 1048576 / size_kb ))
+          grep -E '^HugePages_(Total|Free)|^Hugepagesize' /proc/meminfo
+
       # After installing Docker, so that the image goes into the Docker that runs the tests.
       - name: Download the image
         uses: actions/download-artifact@v4
@@ -204,6 +326,30 @@ jobs:
           sudo REPO=newsnowlabs/runcvm:ci ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
           docker info --format '{{.Runtimes.runcvm.Path}}'
 
+      - name: Prepare Podman
+        if: matrix.engine == 'podman'
+        run: |
+          # The runner image's Podman, which the installer has registered RunCVM with. Short image
+          # names (e.g. alpine) resolve on Docker Hub, as under Docker.
+          sudo podman --version
+          cat /etc/containers/containers.conf.d/runcvm.conf
+          sudo mkdir -p /etc/containers/registries.conf.d
+          printf 'unqualified-search-registries = ["docker.io"]\n' |
+            sudo tee /etc/containers/registries.conf.d/50-runcvm-ci-docker-io.conf
+          sudo podman run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
+
+      - name: Install static Podman ${{ startsWith(matrix.engine, 'podman-') && matrix.engine || '' }}
+        if: startsWith(matrix.engine, 'podman-')
+        run: |
+          # Beside the runner's Podman, with storage of its own in /var/lib/containers, on the
+          # runner's ext4 root filesystem.
+          version=${MATRIX_ENGINE#podman-}
+          sudo tests/engines/podman/install-static "$version"
+          echo "RUNCVM_TEST_PODMAN=/usr/local/sbin/podman-$version" >>"$GITHUB_ENV"
+          sudo /usr/local/sbin/podman-$version run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
+        env:
+          MATRIX_ENGINE: ${{ matrix.engine }}
+
       - name: Run a Container/VM under KVM
         run: |
           # With RUNCVM_QEMU_ACCEL=kvm, RunCVM refuses to start the VM without /dev/kvm rather
@@ -211,35 +357,44 @@ jobs:
           docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine \
             sh -c 'dmesg | grep -iE "hypervisor detected" | head -1; echo vcpus: $(nproc)'
 
-      - name: Integration tests (${{ env.TESTS }}, shard ${{ matrix.shard }}/3)
+      - name: Integration tests (${{ env.TESTS }}, ${{ matrix.engine }}, shard ${{ matrix.shard }}/3)
+        env:
+          # tests/run's engine: docker, or podman for the runner's Podman and for each static
+          # build. For a static build, RUNCVM_TEST_PODMAN (set by its install step) selects it.
+          ENGINE: ${{ matrix.engine == 'docker' && 'docker' || 'podman' }}
         run: |
           # Of the tests TESTS selects, this shard runs every third, starting with its own
           # number, so the three shards together run each once. Two tests at a time suits a
           # hosted runner's 4 CPUs and 16 GB of memory. TESTS holds several arguments, so it is
           # split into words.
           # shellcheck disable=SC2086
-          tests/run $TESTS --shard ${{ matrix.shard }}/3 --list
+          tests/run $TESTS --engine "$ENGINE" --shard ${{ matrix.shard }}/3 --list
           # shellcheck disable=SC2086
-          RUNCVM_TEST_JOBS=2 tests/run $TESTS --shard ${{ matrix.shard }}/3 --results "$RUNNER_TEMP/results"
+          RUNCVM_TEST_JOBS=2 tests/run $TESTS --engine "$ENGINE" --shard ${{ matrix.shard }}/3 \
+            --results "$RUNNER_TEMP/results"
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-${{ matrix.shard }}
+          name: test-results-${{ matrix.engine }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/results
           if-no-files-found: ignore
 
   arm64:
-    # As the build job.
+    # Pull requests: as the engines job, and also for adding any other ci: label but ci:skip. Not
+    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
+    # engines job is skipped.
+    needs: engines
     if: >-
-      github.event_name != 'pull_request' || (
+      needs.engines.outputs.covered != 'true' && !cancelled() &&
+      (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
         (github.event.action != 'labeled' ||
           (startsWith(github.event.label.name, 'ci:') && github.event.label.name != 'ci:skip')) &&
         (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
-      )
+      ))
     concurrency:
       group: ci-arm64-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -258,6 +413,14 @@ jobs:
           # get-docker.sh enables and starts the daemon itself, and checks it with 'docker version'.
           sudo sh "$RUNNER_TEMP/get-docker.sh"
 
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printenv DOCKERHUB_TOKEN | .github/dockerhub-login ||
+            echo '::warning::Docker Hub login failed: pulls are anonymous'
+
       - name: Runner facts
         id: facts
         run: |
@@ -275,6 +438,17 @@ jobs:
             echo "=== no /dev/kvm: Container/VMs run under software emulation (TCG)"
             echo "kvm=false" >>"$GITHUB_OUTPUT"
           fi
+
+      - name: Reserve 1 GiB of hugepages
+        if: steps.facts.outputs.kvm == 'true'
+        # For RUNCVM_HUGETLB=1's case in tests/60-option-matrix, which needs 1 GiB of free
+        # hugepages and is skipped without them, as it is where the kernel, with memory
+        # fragmented, reserves fewer than asked; compacting memory first makes that less likely.
+        run: |
+          size_kb=$(awk '/^Hugepagesize:/ {print $2}' /proc/meminfo)
+          echo 1 | sudo tee /proc/sys/vm/compact_memory >/dev/null
+          sudo sysctl -w vm.nr_hugepages=$(( 1048576 / size_kb ))
+          grep -E '^HugePages_(Total|Free)|^Hugepagesize' /proc/meminfo
 
       - uses: docker/setup-buildx-action@v3
         id: buildx

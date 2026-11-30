@@ -42,6 +42,10 @@ RUNCVM_QEMU_TCG_TB_MEM_SIZE_DEFAULT="128" # Memory (Mb) for QEMU's translated-co
 # README): link-local, so never routed beyond the host, and outside the link-local addresses known to
 # be used by cloud platforms (e.g. 169.254.169.254) and by Kubernetes (169.254.20.10).
 RUNCVM_DNS_IP_DEFAULT="169.254.53.53"
+# RunCVM's bridge address in the container (see RUNCVM_BRIDGE_IP in the README): link-local, and
+# outside both the address above and those that container engines' networking is known to use in
+# the container (e.g. rootless Podman's pasta answers DNS at 169.254.1.1).
+RUNCVM_BRIDGE_IP_DEFAULT="169.254.53.1"
 RUNCVM_QEMU_TCG_TB_MEM_SIZE_MIN="32"
 RUNCVM_QEMU_TCG_TB_MEM_SIZE_MAX="4096"
 RUNCVM_DEBUG=""
@@ -291,12 +295,14 @@ jq_set() {
   
   local tmp="$file.runcvm-tmp.$$"
 
-  if jq "$@" "$file" >"$tmp"; then
-    busybox mv "$tmp" "$file"
-  else
+  # Any failure stops the operation: runc must never run a configuration only partly updated.
+  if ! jq "$@" "$file" >"$tmp"; then
     busybox rm -f "$tmp"
-    echo "Failed to update ${file##*/}; aborting!" 2>&1
-    exit 1
+    error "Failed to update $file"
+  fi
+  if ! busybox mv "$tmp" "$file"; then
+    busybox rm -f "$tmp"
+    error "Failed to replace $file"
   fi
 }
 
@@ -313,7 +319,7 @@ get_process_env() {
   local default="$3"
   local value
   
-  value=$(jq_get "$file" --arg env "$var" '.env[] | select(match("^" + $env + "=")) | match("^" + $env + "=(.*)") | .captures[] | .string')
+  value=$(jq_get "$file" --arg env "$var" '[.env[] | select(startswith($env + "="))][0] // empty | .[($env | length) + 1:]')
   
   [ -n "$value" ] && echo -n "$value" || echo -n "$default"
 }
@@ -323,14 +329,14 @@ get_process_env_boolean() {
   local var="$2"
   local value
   
-  value=$(jq_get "$file" --arg env "$var" '.env[] | select(match("^" + $env + "=")) | match("^" + $env + "=(.*)") | .captures[] | .string')
+  value=$(jq_get "$file" --arg env "$var" '[.env[] | select(startswith($env + "="))][0] // empty | .[($env | length) + 1:]')
   
   [ -n "$value" ] && echo "1" || echo "0"
 }
 
-# Succeeds if $1 has the form RUNCVM_DNS_IP needs: a dotted-quad IPv4 address (without leading
-# zeros), unicast, and not in 0.0.0.0/8 or 127.0.0.0/8. (runcvm-ctr-entrypoint checks that it is
-# none of the container's own addresses.)
+# Succeeds if $1 has the form RUNCVM_DNS_IP and RUNCVM_BRIDGE_IP need: a dotted-quad IPv4 address
+# (without leading zeros), unicast, and not in 0.0.0.0/8 or 127.0.0.0/8. (runcvm-ctr-entrypoint
+# checks that it is none of the container's own addresses.)
 valid_dns_ip() {
   local ip="$1" octet
   local -a octets
@@ -400,10 +406,49 @@ get_config_env() {
   local default="$2"
   local value
 
-  value=$(jq_get "$CFG" --arg env "$var" '.process.env[] | select(match("^" + $env + "=")) | match("^" + $env + "=(.*)") | .captures[] | .string')
+  value=$(jq_get "$CFG" --arg env "$var" '[.process.env[] | select(startswith($env + "="))][0] // empty | .[($env | length) + 1:]')
   
   [ -n "$value" ] && echo -n "$value" || echo -n "$default"
 }
+
+# config_env_is <var> <value>
+# Whether the container's environment sets <var> to exactly <value>: its whole
+# value, as the container's scripts see it. (get_config_env's output, read through command
+# substitution, loses any trailing newlines, so cannot decide this.)
+config_env_is() {
+  [ "$(jq_get "$CFG" --arg entry "$1=$2" 'any(.process.env[]; . == $entry)')" = "true" ]
+}
+
+# The host's own settings for RunCVM, which apply to every Container/VM on the host and which a
+# container cannot override: lines NAME=VALUE in RUNCVM_HOST_SETTINGS. Other lines, such as blank
+# lines and comments starting '#', are ignored. The file is read, never sourced.
+RUNCVM_HOST_SETTINGS=/etc/default/runcvm
+
+# Prints host setting $1's value (the last line that sets it), or $2 if none does or there is no
+# file.
+get_host_setting() {
+  local line value
+  if [ -r "$RUNCVM_HOST_SETTINGS" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in "$1="*) value="${line#*=}" ;; esac
+    done <"$RUNCVM_HOST_SETTINGS"
+  fi
+  echo -n "${value-$2}"
+}
+
+# RunCVM's capability sets (see the create command's RUNCVM_CAPS): its own processes' needs
+# (minimal), and Docker's default capabilities with CAP_NET_ADMIN (engine).
+RUNCVM_MINIMAL_CAPS='["CAP_CHOWN","CAP_DAC_OVERRIDE","CAP_FOWNER","CAP_FSETID","CAP_MKNOD",
+  "CAP_NET_ADMIN","CAP_NET_BIND_SERVICE","CAP_SETFCAP","CAP_SETGID","CAP_SETUID","CAP_SYS_CHROOT"]'
+RUNCVM_ENGINE_CAPS='["CAP_AUDIT_WRITE","CAP_CHOWN","CAP_DAC_OVERRIDE","CAP_FOWNER","CAP_FSETID",
+  "CAP_KILL","CAP_MKNOD","CAP_NET_ADMIN","CAP_NET_BIND_SERVICE","CAP_NET_RAW","CAP_SETFCAP",
+  "CAP_SETGID","CAP_SETPCAP","CAP_SETUID","CAP_SYS_CHROOT"]'
+# A jq filter setting a capabilities object to exactly $caps, with no inheritable or ambient ones.
+RUNCVM_CAPS_EXACTLY='{"bounding": $caps, "effective": $caps, "permitted": $caps,
+  "inheritable": [], "ambient": []}'
+# A jq filter adding $caps to a capabilities object's bounding, effective and permitted sets.
+RUNCVM_CAPS_ADD='reduce ("bounding", "effective", "permitted") as $set (.;
+  .[$set] = ((.[$set] // []) + $caps | unique))'
 
 set_config_env() {
   local var="$1"
@@ -504,8 +549,9 @@ if [ "$COMMAND" = "create" ]; then
   set_config_env "RUNCVM_GUEST" "$RUNCVM_GUEST"
 
   ARG0=$(jq_get "$CFG" '.process.args[0]')
-  # Now look in mounts for destination == $ARG0 (this works for Docker and Podman)
-  if [ "$ARG0" = "/sbin/docker-init" ] || [ "$ARG0" = "/dev/init" ]; then
+  # Now look in mounts for destination == $ARG0 (this works for Docker and Podman): Docker's
+  # --init runs /sbin/docker-init or /dev/init, and Podman's /run/podman-init.
+  if [ "$ARG0" = "/sbin/docker-init" ] || [ "$ARG0" = "/dev/init" ] || [ "$ARG0" = "/run/podman-init" ]; then
   
     # User intended an init process to be run in the container,
     # so arrange to run our own instead, that will launch the original entrypoint
@@ -599,7 +645,8 @@ if [ "$COMMAND" = "create" ]; then
   # First extract list of tmpfs mounts in fstab form, then delete them from the config. Each field
   # is encoded with fstab's octal escapes for '\', space, tab and newline before the fields are
   # joined, so that each field's boundaries survive.
-  RUNCVM_TMPFS=$(jq_get "$CFG" 'def enc: gsub("\\\\"; "\\134") | gsub(" "; "\\040") | gsub("\t"; "\\011") | gsub("\n"; "\\012"); ( .mounts[] | select(.type == "tmpfs" and (.destination | test("^/dev(/|$)") | not) ) ) | [(.source | enc) + " " + (.destination | enc) + " tmpfs " + (.options | map(select(. != "rprivate" and . != "private")) | join(",") | enc) + " 0 0"] | .[0]')
+  # Podman's tmpcopyup/notmpcopyup (copy the image's files into a tmpfs, or not) are dropped: the VM's mount rejects them.
+  RUNCVM_TMPFS=$(jq_get "$CFG" 'def enc: gsub("\\\\"; "\\134") | gsub(" "; "\\040") | gsub("\t"; "\\011") | gsub("\n"; "\\012"); ( .mounts[] | select(.type == "tmpfs" and (.destination | test("^/dev(/|$)") | not) ) ) | [(.source | enc) + " " + (.destination | enc) + " tmpfs " + (.options | map(select(. != "rprivate" and . != "private" and . != "tmpcopyup" and . != "notmpcopyup")) | join(",") | enc) + " 0 0"] | .[0]')
   jq_set "$CFG" -r 'del( .mounts[] | select(.type == "tmpfs" and (.destination | test("^/dev(/|$)") | not) ) )'
   set_config_env "RUNCVM_TMPFS" "$RUNCVM_TMPFS"
 
@@ -612,16 +659,23 @@ if [ "$COMMAND" = "create" ]; then
   # container and VM.
   #
   # N.B. A mount at or underneath /disks will NOT be mapped to /vm/disks - this path is reserved for mounting disk files to the container
-  jq_set "$CFG" --arg vm "$RUNCVM_VM_MOUNTPOINT" '( .mounts[] | select(.type == "bind" and (.destination | test("^/disks(/|$)") | not) ) ).destination |= $vm + .'
+  # /dev/shm stays the container's own, not the VM's: it backs the VM's memory (see CONFIGURE
+  # MEMORY below). Docker supplies it as a tmpfs, but Podman as a bind mount of its own shm.
+  jq_set "$CFG" --arg vm "$RUNCVM_VM_MOUNTPOINT" '( .mounts[] | select(.type == "bind" and .destination != "/dev/shm" and (.destination | test("^/disks(/|$)") | not) ) ).destination |= $vm + .'
 
   # Mount / from container to $RUNCVM_VM_MOUNTPOINT, recursively binding all pre-existing mount points
   # (these being only the ones defined ahead of this item in the mounts[] array - so order matters!)
-  jq_set "$CFG" --arg root "$ROOT" --arg vm "$RUNCVM_VM_MOUNTPOINT" '.mounts |= [{"destination":$vm,"type":"bind","source":$root,"options":["rbind","private","rw"]}] + .'
+  # nosuid and nodev: on the host, no process in the container gains privileges from a setuid file,
+  # or reaches a device through a device node, that the VM's workload creates in its root
+  # filesystem. The VM's own kernel, not this mount's options, decides what the workload's setuid
+  # files and device nodes do in the VM.
+  jq_set "$CFG" --arg root "$ROOT" --arg vm "$RUNCVM_VM_MOUNTPOINT" '.mounts |= [{"destination":$vm,"type":"bind","source":$root,"options":["rbind","private","rw","nosuid","nodev"]}] + .'
 
   # Mount /opt/runcvm from host to container
   # Define this at top of mounts[] so it is recursively mounted
   # and before (but after in the mounts[] array) /.runcvm so it can be mounted inside it
-  jq_set "$CFG" --arg runcvm "$RUNCVM" --arg runcvm_guest "$RUNCVM_GUEST" '.mounts |= [{"destination":$runcvm_guest,"type":"bind","source":$runcvm,"options":["bind","private","ro"]}] + .'
+  # (read-only, nosuid and nodev: RunCVM's package holds no setuid files or device nodes).
+  jq_set "$CFG" --arg runcvm "$RUNCVM" --arg runcvm_guest "$RUNCVM_GUEST" '.mounts |= [{"destination":$runcvm_guest,"type":"bind","source":$runcvm,"options":["bind","private","ro","nosuid","nodev"]}] + .'
 
   # Mount a tmpfs at /.runcvm in container
   # Define this at top of mounts[] so it is recursively mounted
@@ -630,6 +684,11 @@ if [ "$COMMAND" = "create" ]; then
   # Mount a tmpfs at /run in container
   # Define this at bottom of mounts[] so it is not recursively mounted to /vm
   jq_set "$CFG" '.mounts += [{"destination":"/run","type":"tmpfs","source":"run","options":["nosuid","noexec","nodev","size=1M","mode=700"]}]'
+
+  # RunCVM's processes in the container dump no core (RLIMIT_CORE 0, soft and hard), whatever the
+  # container was given (docker run --ulimit core=...): QEMU's core dump would hold the VM's
+  # memory. The workload runs under the VM's own kernel, whose limits apply to it.
+  jq_set "$CFG" '.process.rlimits = ([.process.rlimits[]? | select(.type != "RLIMIT_CORE")] + [{"type": "RLIMIT_CORE", "soft": 0, "hard": 0}])'
 
   # DETERMINE LAUNCH KERNEL:
   #
@@ -878,6 +937,16 @@ almalinux|fedora|ol) RUNCVM_KERNEL_OS_KERNEL_PATH="/boot/vmlinuz"
   fi
   set_config_env "RUNCVM_DNS_IP" "$RUNCVM_DNS_IP"
 
+  # The address of RunCVM's bridge in the container, which must differ from RUNCVM_DNS_IP.
+  RUNCVM_BRIDGE_IP="$(get_config_env 'RUNCVM_BRIDGE_IP' "$RUNCVM_BRIDGE_IP_DEFAULT")"
+  if ! valid_dns_ip "$RUNCVM_BRIDGE_IP"; then
+    error "RUNCVM_BRIDGE_IP '$RUNCVM_BRIDGE_IP' invalid (should be a unicast IPv4 address, not in 0.0.0.0/8 or 127.0.0.0/8; default $RUNCVM_BRIDGE_IP_DEFAULT)"
+  fi
+  if [ "$RUNCVM_BRIDGE_IP" = "$RUNCVM_DNS_IP" ]; then
+    error "RUNCVM_BRIDGE_IP '$RUNCVM_BRIDGE_IP' is RUNCVM_DNS_IP's address; they must differ"
+  fi
+  set_config_env "RUNCVM_BRIDGE_IP" "$RUNCVM_BRIDGE_IP"
+
   # virtiofsd's caching: a comma-separated list of at most one cache policy and 'writeback'.
   # Writeback caching needs a policy that caches file contents in the VM (auto or always).
   RUNCVM_VIRTIOFSD_CACHE="$(get_config_env 'RUNCVM_VIRTIOFSD_CACHE')"
@@ -930,9 +999,99 @@ almalinux|fedora|ol) RUNCVM_KERNEL_OS_KERNEL_PATH="/boot/vmlinuz"
     jq_set "$CFG" '.linux.devices+=[{"path":"/dev/vhost-net","type":"c","major":10,"minor":238,"fileMode":8630,"uid":0,"gid":0}]'
   fi
   
-  # For now, hardcode --security-opt=seccomp=unconfined;
-  # later, we can work out the minimal seccomp permissions required.
-  jq_set "$CFG" '.linux.seccomp |= empty'
+  # Seccomp (RUNCVM_SECCOMP): the processes RunCVM runs in the container on the host (QEMU,
+  # virtiofsd, dnsmasq, and RunCVM's own scripts and tools) run under a profile allowing the system
+  # calls they need. The workload runs in the VM, behind the VM's kernel, so its system calls are
+  # not the profile's concern. io_uring's calls (io_uring_setup, io_uring_enter, io_uring_register)
+  # are allowed only where the container has disks (RUNCVM_DISKS) and RUNCVM_DISK_AIO does not
+  # choose native or threads, the modes that do without io_uring (see disk_choose_aio in
+  # runcvm-ctr-qemu); QEMU also tries io_uring for its event loop, and without it uses epoll.
+  # - engine-plus (the default): the engine's profile, with the calls that RunCVM's processes need
+  #   beyond it allowed, as under engine (below). It is then narrowed to deny the calls that those
+  #   processes never make:
+  #   - RunCVM takes each call listed in scripts/seccomp/engine-plus-deny out of every rule that
+  #     allows it, whatever the rule's conditions. The call then fails with the profile's default
+  #     action. The list covers mounts, namespaces, keyrings, other processes' memory, the host's
+  #     kernel and more.
+  #   - RunCVM takes clone and clone3 out of every rule. RunCVM's own rules then allow clone only
+  #     without the flags that create namespaces. A filter cannot inspect the flags of clone3, so
+  #     RunCVM's rules make clone3 fail with ENOSYS, and its callers use clone. minimal's profile
+  #     does the same, and so does Docker's for a container without CAP_SYS_ADMIN.
+  #   - With unshare and setns also denied, no process can create or enter namespaces.
+  #   RunCVM drops the rules that then name no call. The image build writes the list and the
+  #   clone rules to scripts/seccomp/engine-plus.json (build-utils/make-seccomp-profile.sh). The
+  #   build fails if the list names a call in scripts/seccomp/<arch> or scripts/seccomp/virtiofsd.
+  # - engine: the engine's profile, with the calls that RunCVM's processes need beyond its default
+  #   also allowed:
+  #   - io_uring's calls, as above;
+  #   - chroot, for virtiofsd's --sandbox=chroot. The default profile allows chroot only with
+  #     CAP_SYS_CHROOT.
+  #   The engine sets its profile from the capabilities given to docker run or podman run. It does
+  #   not use the capabilities that the runtime gives RunCVM's processes (below). So these calls
+  #   must be allowed here, and a capability cannot allow them. RunCVM also takes them out of the
+  #   profile's rules that deny them, because a rule that names a call takes precedence over a
+  #   later one. For example, Podman's profile denies chroot without CAP_SYS_CHROOT.
+  # - minimal: RunCVM's own profile, scripts/seccomp/profile.json, in place of the one Docker or
+  #   Podman resolved into the bundle, with io_uring's calls as above. It allows only the calls
+  #   listed for the host's architecture in scripts/seccomp/<arch> and, for virtiofsd, in
+  #   scripts/seccomp/virtiofsd, and denies any other with EPERM, as the engines' default profiles
+  #   do. The image build writes it from those lists (build-utils/make-seccomp-profile.sh).
+  # - unconfined: no profile, leaving RunCVM's processes unfiltered.
+  # Under engine-plus and engine, a bundle that the engine gave no profile stays unconfined. The
+  # engine gives no profile with docker run --security-opt seccomp=unconfined or --privileged.
+  # These options are not a supported way to remove the filter: they are reserved to apply, in
+  # future, to the VM, not to RunCVM's processes. Under minimal, every bundle gets RunCVM's profile,
+  # whether or not the engine gave it one. A profile of the user's own
+  # (--security-opt seccomp=<file>) is not supported. minimal replaces it, and engine-plus and
+  # engine change it.
+  RUNCVM_SECCOMP="$(get_config_env 'RUNCVM_SECCOMP')"
+  [ -z "$RUNCVM_SECCOMP" ] || config_env_is RUNCVM_SECCOMP "$RUNCVM_SECCOMP" ||
+    error "RUNCVM_SECCOMP invalid (should be engine-plus, engine, minimal or unconfined)"
+  case "$RUNCVM_SECCOMP" in
+    '') RUNCVM_SECCOMP=engine-plus ;;
+    engine-plus|engine|minimal) ;;
+    unconfined) jq_set "$CFG" 'del(.linux.seccomp)' ;;
+    *) error "RUNCVM_SECCOMP '$RUNCVM_SECCOMP' invalid (should be engine-plus, engine, minimal or unconfined)" ;;
+  esac
+  SECCOMP_IO_URING=
+  # Whether RUNCVM_DISKS names any disk: its value split as runcvm-ctr-qemu splits it, with the same
+  # split_list.
+  split_list SECCOMP_DISK_SPECS ';' "$(get_config_env 'RUNCVM_DISKS')"
+  if [ "${#SECCOMP_DISK_SPECS[@]}" -gt 0 ]; then
+    # As runcvm-ctr-qemu reads it: native or threads, exactly, or else io_uring where it can.
+    config_env_is RUNCVM_DISK_AIO native || config_env_is RUNCVM_DISK_AIO threads ||
+      SECCOMP_IO_URING='"io_uring_setup","io_uring_enter","io_uring_register"'
+  fi
+  SECCOMP_ALLOW='"chroot"'
+  [ -n "$SECCOMP_IO_URING" ] && SECCOMP_ALLOW+=",$SECCOMP_IO_URING"
+  case "$RUNCVM_SECCOMP" in
+    engine-plus)
+      SECCOMP_PLUS="$RUNCVM/scripts/seccomp/engine-plus.json"
+      [ -f "$SECCOMP_PLUS" ] || error "RUNCVM_SECCOMP=engine-plus: no denylist ($SECCOMP_PLUS); use RUNCVM_SECCOMP=engine"
+      jq_set "$CFG" --argjson names "[$SECCOMP_ALLOW]" --slurpfile plus "$SECCOMP_PLUS" '
+        if .linux.seccomp then
+          .linux.seccomp.syscalls |= ((. // [])
+            | map(.names -= ["clone", "clone3"]
+              | if .action == "SCMP_ACT_ALLOW" then .names -= $plus[0].deny else .names -= $names end)
+            | map(select(.names | length > 0)))
+          | .linux.seccomp.syscalls += $plus[0].rules + [{"names": $names, "action": "SCMP_ACT_ALLOW"}]
+        else . end'
+      ;;
+    engine)
+      jq_set "$CFG" --argjson names "[$SECCOMP_ALLOW]" '
+        if .linux.seccomp then
+          .linux.seccomp.syscalls |= ((. // []) | map(if .action == "SCMP_ACT_ALLOW" then . else .names -= $names end)
+            | map(select(.names | length > 0)))
+          | .linux.seccomp.syscalls += [{"names": $names, "action": "SCMP_ACT_ALLOW"}]
+        else . end'
+      ;;
+    minimal)
+      SECCOMP_PROFILE="$RUNCVM/scripts/seccomp/profile.json"
+      [ -f "$SECCOMP_PROFILE" ] || error "RUNCVM_SECCOMP=minimal: no seccomp profile ($SECCOMP_PROFILE) for this architecture; use RUNCVM_SECCOMP=engine"
+      jq_set "$CFG" --slurpfile profile "$SECCOMP_PROFILE" --argjson io_uring "[$SECCOMP_IO_URING]" '
+        .linux.seccomp = ($profile[0] | .syscalls[0].names += $io_uring)'
+      ;;
+  esac
   
   # CONFIGURE MEMORY
   # Set /dev/shm to RUNCVM_MEM_SIZE env var, or to default
@@ -975,20 +1134,43 @@ almalinux|fedora|ol) RUNCVM_KERNEL_OS_KERNEL_PATH="/boot/vmlinuz"
       else . end'
   fi
 
-  # Add non-default capabilities needed by:
-  # - Docker: CAP_NET_ADMIN
-  # - Podman: CAP_NET_ADMIN, CAP_NET_RAW, CAP_MKNOD, CAP_AUDIT_WRITE
-  for field in bounding effective permitted
-  do
-    jq_set "$CFG" --arg field "bounding" '.process.capabilities[$field] |= (.+ ["CAP_NET_ADMIN","CAP_NET_RAW","CAP_MKNOD","CAP_AUDIT_WRITE"] | unique)'
-  done
-  
-  # Filter for RUNCVM_SYS_ADMIN=1
-  RUNCVM_SYS_ADMIN=$(get_config_env "RUNCVM_SYS_ADMIN")
-  if [ "$RUNCVM_SYS_ADMIN" = "1" ]; then
-    # TODO use 'unique'
-    jq_set "$CFG" '.process.capabilities.bounding += ["CAP_SYS_ADMIN"] | .process.capabilities.effective += ["CAP_SYS_ADMIN"] | .process.capabilities.permitted += ["CAP_SYS_ADMIN"]'
+  # The container's capabilities (RUNCVM_CAPS) are those of RunCVM's own processes (QEMU,
+  # virtiofsd, dnsmasq and the network configuration), which run as root; the workload runs under
+  # the VM's kernel. They are set in the bounding, effective and permitted sets, so that they hold
+  # under no_new_privs too.
+  # - minimal (the default): exactly these, whatever the container was given (e.g. docker run
+  #   --cap-add, --cap-drop, --privileged, or --security-opt no-new-privileges), with the
+  #   inheritable and ambient sets empty:
+  #   - CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_FOWNER, CAP_FSETID, CAP_MKNOD, CAP_SETFCAP, CAP_SETUID:
+  #     virtiofsd keeps these for serving the VM's file operations, and fails to start without any
+  #     of them (it sets its capabilities with capset, which fails unless all are permitted).
+  #   - CAP_SETGID, CAP_SYS_CHROOT: virtiofsd's sandbox (dropping supplementary groups, and
+  #     --sandbox=chroot).
+  #   - CAP_NET_ADMIN: the container's network configuration (ip, nft) and QEMU's tap devices.
+  #   - CAP_NET_BIND_SERVICE: dnsmasq's port 53, where the engine does not set
+  #     net.ipv4.ip_unprivileged_port_start to 0 in the container's network namespace.
+  # - engine: Docker's default capabilities and CAP_NET_ADMIN, added to those the container was
+  #   given.
+  # RUNCVM_SYS_ADMIN=1 adds CAP_SYS_ADMIN, for virtiofsd's --modcaps=+sys_admin and mke2fs's
+  # copying of trusted.* xattrs. The exec command gives 'docker exec' processes the minimal sets.
+  RUNCVM_CAPS="$(get_config_env 'RUNCVM_CAPS')"
+  [ -z "$RUNCVM_CAPS" ] || config_env_is RUNCVM_CAPS "$RUNCVM_CAPS" ||
+    error "RUNCVM_CAPS invalid (should be minimal or engine)"
+  case "$RUNCVM_CAPS" in
+    ''|minimal) jq_set "$CFG" --argjson caps "$RUNCVM_MINIMAL_CAPS" ".process.capabilities = $RUNCVM_CAPS_EXACTLY" ;;
+    engine) jq_set "$CFG" --argjson caps "$RUNCVM_ENGINE_CAPS" ".process.capabilities |= ($RUNCVM_CAPS_ADD)" ;;
+    *) error "RUNCVM_CAPS '$RUNCVM_CAPS' invalid (should be minimal or engine)" ;;
+  esac
+  if config_env_is RUNCVM_SYS_ADMIN 1; then
+    jq_set "$CFG" --argjson caps '["CAP_SYS_ADMIN"]' ".process.capabilities |= ($RUNCVM_CAPS_ADD)"
   fi
+
+  # RunCVM's processes in the container run with no_new_privs, whatever the container was given
+  # (docker run --security-opt no-new-privileges): none of them gains privileges by executing a
+  # setuid or setgid file, or one with file capabilities. They run as root, with the same
+  # capabilities in the bounding, effective and permitted sets (above), so that each execve leaves
+  # them those they hold, with no_new_privs as without it.
+  jq_set "$CFG" '.process.noNewPrivileges = true'
 
   # CONFIGURE ENVIRONMENT
   # This must remain the last change to config.json: it follows every set_config_env, and the
@@ -1056,8 +1238,24 @@ elif [ "$COMMAND" = "exec" ]; then
 
   ARG1=$(jq_get "$PROCESS" '.args[0]')
   if [ "$ARG1" = "---" ]; then
+    # 'docker exec <container> --- <command>' runs <command> in the container, on the host, rather
+    # than in the VM, as 'docker exec' would in a standard container (with the capabilities the
+    # engine gives it), for debugging and diagnostics; only where the host enables it, with
+    # RUNCVM_EXEC_PASSTHROUGH=1 in RUNCVM_HOST_SETTINGS, as it reaches outside the VM's isolation.
+    case "$(get_host_setting RUNCVM_EXEC_PASSTHROUGH 0)" in
+      1) ;;
+      0) error "'docker exec <container> --- <command>' is disabled on this host (RUNCVM_EXEC_PASSTHROUGH=1 in $RUNCVM_HOST_SETTINGS enables it)" ;;
+      *) error "RUNCVM_EXEC_PASSTHROUGH in $RUNCVM_HOST_SETTINGS invalid (should be 0 or 1)" ;;
+    esac
     jq_set "$PROCESS" 'del(.args[0])'
   else
+    # The exec's process, which relays the command to the VM, runs on the host, in the container,
+    # with RunCVM's own fixed set of capabilities (the minimal set), whatever the engine gave it
+    # (e.g. docker exec --privileged, or the container's --cap-add) and whatever the container's or
+    # the exec's RUNCVM_CAPS and RUNCVM_SYS_ADMIN: no more than the container's init holds in any
+    # mode. It runs with no_new_privs, as the container's init does.
+    jq_set "$PROCESS" --argjson caps "$RUNCVM_MINIMAL_CAPS" ".capabilities = $RUNCVM_CAPS_EXACTLY | .noNewPrivileges = true"
+
     uidgid=$(jq_get "$PROCESS" '(.user.uid | tostring) + ":" + (.user.gid | tostring) + ":" + ((.user.additionalGids // []) | join(","))')
     cwd=$(jq_get "$PROCESS" '.cwd')
     hasHome=$(get_process_env_boolean "$PROCESS" 'HOME')

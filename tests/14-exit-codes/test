@@ -55,8 +55,9 @@ CASES = [
     ("vm-init-failure", ["--env=RUNCVM_KERNEL_APPEND=module_blacklist=virtio_net"], "echo RAN", (1, 1)),
 ]
 
-# The message runcvm-vm-init's failure gives
-VM_INIT_FAILED = "RunCVM: Error: runcvm-vm-init failed"
+# The message runcvm-vm-init gives where the VM has no NIC for one of the container's interfaces, as
+# with module_blacklist=virtio_net
+VM_INIT_FAILED = "RunCVM: Error: no network interface in the VM has MAC address"
 
 RUNS = [(init, case) for init in (False, True) for case in CASES]
 

@@ -36,13 +36,21 @@ the runtime or the scripts.
   runtime with Docker. Installation elsewhere than `/opt/runcvm` is unsupported.
 - Changes confined to `runcvm-scripts/` can be tried without a rebuild by copying the scripts
   into `/opt/runcvm/scripts/`. They take effect for Container/VMs created afterwards — on that
-  host, for every user of RunCVM, so do this only on a development or test host.
-- RunCVM is designed for hosts with KVM (`/dev/kvm`). Without it, a Container/VM launched with
-  `--env=RUNCVM_QEMU_ACCEL=tcg` runs under QEMU's software emulation (TCG): much slower, but it
-  exercises RunCVM itself, so it suits sandboxes and CI hosts without nested virtualisation.
-  The integration tests need a Docker daemon with the `runcvm` runtime registered. Check what
-  the current environment has before choosing what to test, and say plainly in any report what
-  could not be tested there (e.g. "not tested on KVM", "not tested with Podman").
+  host, for every user of RunCVM, so do this only on a development or test host. After changing
+  a system call list in `runcvm-scripts/seccomp/`, also run
+  `sudo build-utils/make-seccomp-profile.sh` to rebuild `/opt/runcvm/scripts/seccomp/profile.json`
+  and `engine-plus.json` from the copied lists.
+- RunCVM needs KVM (`/dev/kvm`). CI (`.github/workflows/ci.yml` and `arm64-metal.yml`) runs
+  the tests in real Container/VMs under KVM: GitHub's x86-64 runners provide nested KVM, and
+  arm64 runs on a metal host. The integration tests need a Docker daemon with the `runcvm`
+  runtime registered. Check what the current environment has before choosing what to test, and
+  say plainly in any report what could not be tested there (e.g. "not tested on KVM", "not
+  tested with Podman").
+
+Only as a last resort, in an environment without KVM (e.g. a cloud
+  coding environment), run the tests with `tests/run --accel tcg`, under QEMU's software
+  emulation, however: each Container/VM takes tens of seconds to start; tests that require `kvm` are
+  skipped; and some kernels cannot boot under software emulation, leading Container/VMs that use them to fail to launch.
 
 ## Integration tests
 
@@ -60,12 +68,16 @@ the runtime or the scripts.
   alike; nothing a test does may write into its own directory.
 - `tests/run --mock` (stand-in mode) runs the tests with `runc` in place of RunCVM, skipping
   those that require real VMs. Use it to develop tests and the runner where RunCVM can't run.
-- `tests/run --accel tcg` runs real RunCVM Container/VMs under software emulation where KVM is
-  unavailable; tests requiring `kvm` are skipped. Expect each VM to take tens of seconds to
-  start, and allow for that in any wait.
-- Checks that launch a Container/VM explicitly under TCG (`RUNCVM_QEMU_ACCEL=tcg`) are slow
-  on a KVM host, so they run there only with `tests/run --tcg-cases`. Tests guard them with the
-  framework helper `tcg_cases` (`TCG_CASES` in Python), and record them as skipped otherwise.
+- `tests/run --engine podman` runs the tests with rootful Podman in place of Docker, through a
+  `docker` command (`tests/engines/podman/docker`) that runs Podman's Docker-compatible CLI;
+  RunCVM must be registered with Podman (`runcvm-install-runtime.sh` does so where Podman is
+  installed, in `/etc/containers/containers.conf.d/runcvm.conf`), as L1 (`tests/env`) has it. Tests that depend on Docker-specific behaviour may fail under Podman.
+  `RUNCVM_TEST_PODMAN` names the Podman executable the wrapper runs (default `podman`), e.g. a
+  script running another Podman installation with its own configuration; the results record
+  the engine and (unless `--no-preflight`) its version.
+  `tests/engines/podman/install-static` installs the static Podman builds pinned in
+  `tests/engines/podman/static-versions` beside the host's Podman, each with its own
+  configuration and storage, and run by `/usr/local/sbin/podman-<version>`.
 - After changing `tests/run`, `tests/framework.sh` or `tests/framework.py`, run
   `tests/selftest/run-selftest` (no Docker needed), and with `--docker` where a Docker daemon
   is available.
@@ -75,8 +87,8 @@ the runtime or the scripts.
 - A test is a directory under `tests/` holding an executable `test` file, in bash or Python:
   exit 0 to pass, 77 to skip (after logging `SKIP: <reason>`), anything else to fail. Optional
   files `tier` (`core` or `extended`), `timeout` (seconds) and `requires` (`vm`, `kvm`,
-  `ipv6`, `docker>=<major>.<minor>`, `runcvm-package`) describe it to the runner. Numbering follows the tier:
-  `1x` core, `5x` extended.
+  `ipv6`, `docker` (the engine is Docker), `docker>=<major>.<minor>`, `runcvm-package`)
+  describe it to the runner. Numbering follows the tier: `1x` core, `5x` extended.
 - Use the helpers in `tests/framework.sh` or `tests/framework.py` (same names in both):
   `unique` for every Docker object name and `labels` on every object created, so that runs can
   proceed concurrently and the runner can remove leftovers; `vm_opts` on every RunCVM
@@ -86,11 +98,13 @@ the runtime or the scripts.
   detached, the deadline `RUNCVM_TEST_EXEC_TIMEOUT`; a test that runs docker through `subprocess`
   itself passes a timeout); `log_detail` for
   step-by-step progress (e.g. each of many requests' outcomes), which goes to the test's log,
-  and to the terminal only with `tests/run --verbose`; `parallel` (Python) to run independent
-  cases at once, with `remove=True` to remove each case's Container/VMs and volumes as soon as
-  its call returns, so that no more than `RUNCVM_TEST_JOBS` cases' VMs run at once (leave `jobs`
-  to `RUNCVM_TEST_JOBS`, except where a case's VMs must run together); `skip` and `finish` to
-  end.
+  and to the terminal only with `tests/run --verbose`; `host_processes`, `proc_status` and `bundle_config`
+  (Python) to list a container's processes by their host PIDs, read a host process's
+  `/proc/<pid>/status` and read a container's OCI configuration, under Docker or Podman;
+  `parallel` (Python) to run independent cases at once, with `remove=True` to remove each
+  case's Container/VMs and volumes as soon as its call returns, so that no more than
+  `RUNCVM_TEST_JOBS` cases' VMs run at once (leave `jobs` to `RUNCVM_TEST_JOBS`, except where a
+  case's VMs must run together); `skip` and `finish` to end.
 - Pass `vm_opts` before a test's own `docker run` options, so that a test's own `--env`,
   `--cpus` or `--memory` overrides the runner's (`tests/run --vm-env`, `--vm-cpus`,
   `--vm-memory`); a test that checks the VM's size against its defaults uses
@@ -104,6 +118,50 @@ the runtime or the scripts.
 
 Use British English spelling in docs, code comments, commit messages and PR descriptions
 (e.g. "behaviour", "initialise", "licence" as a noun).
+
+## Writing style: Simplified Technical English
+
+Write `README.md` and the files in `docs/` with the writing rules of ASD-STE100, the
+Simplified Technical English standard. The aim is the least effort for the reader. Apply these rules to text that
+you add or change. It is not necessary to rewrite other text in the same change.
+
+- **One name for each thing.** Use the same name for an item each time. Do not use synonyms.
+  For example, use "Container/VM" for a container that RunCVM runs as a VM. Use the full path
+  of a file, such as `/etc/default/runcvm`, not "the host setting file".
+- **Short sentences.** Write one idea in each sentence. Aim for 20 words or fewer in an
+  instruction and 25 words or fewer in a description. These are targets, not limits. A
+  sentence can be longer if it names many literal items, such as option values or file names.
+  If a sentence is long for another reason, split it or use a list.
+- **Parentheses and semicolons.** A parenthesis can hold a short phrase of about five words or
+  fewer, such as an alias, a default or a value. It cannot hold a clause, a condition, an
+  exception or a warning. The sentence must be complete and correct without it. Use semicolons
+  only to separate the items of a short inline series that a colon introduces, where no item
+  could be a sentence on its own. In all other cases, write a separate sentence or a list.
+- **Short paragraphs.** Write one topic in each paragraph. Aim for six sentences or fewer.
+- **Instructions and descriptions are different.**
+  - An instruction tells the reader to do an action. Use the imperative: "Add
+    `--runtime=runcvm`."
+  - A description gives a fact. Use a statement: "RunCVM starts `dnsmasq`."
+  - Do not write a description as an instruction.
+- **Required, forbidden and not necessary are different.** Use the correct form:
+  - required: "Add `--runtime=runcvm`.";
+  - forbidden: "Do not use `--network=host`.";
+  - not necessary: "It is not necessary to change the image."
+  - Do not use "Do not …" for an action that is only not necessary.
+- **One action in each step.** In a procedure, write one action in each numbered step. If two
+  actions must occur at the same time, put them in one step.
+- **Active voice and concrete verbs.** Write who or what does the action: "Podman kills the
+  Container/VM", not "the Container/VM is killed". Use verbs such as "run", "set", "remove"
+  and "start". Do not use vague verbs such as "handle", "deal with" or "proceed".
+- **Condition first.** Put a condition before the action: "If the Container/VM uses
+  `127.0.0.11`, RunCVM starts `dnsmasq`."
+- **Warnings.** Start a warning with the instruction, then give the reason.
+- **Articles.** Keep "the", "a" and "an". Do not remove them to make a sentence shorter.
+- **Technical names.** Names of commands, files, options, variables and products are
+  permitted. Put them in code format where they are literal text.
+
+Do not use the ASD-STE100 dictionary of approved words. Use normal technical English words,
+but give each word only one meaning in a document.
 
 ## Writing code and commit comments
 
@@ -143,8 +201,9 @@ Alpine aports, BundELF) may be named, with a URL where useful.
 ## Sweep for violations of the rules above before committing
 
 Before committing non-trivial work, and always before a branch is merged to `main`, run a
-compliance sweep of the changed files against the rules above: British English; no narrative
-history in docs or comments; reference only this repo's own files; PR descriptions and commit
+compliance sweep of the changed files against the rules above: British English; the
+Simplified Technical English rules, for `README.md` and `docs/`; no narrative history in docs
+or comments; reference only this repo's own files; PR descriptions and commit
 messages clear and self-contained, i.e. understandable by a reader who has only the
 repository and the pull request (not the conversation, plan or branch history that produced
 them).
@@ -197,8 +256,7 @@ its exit status alongside the status expected, e.g.
 `echo "=== second run exit status: $? (expect 1)"`, so that the output makes sense when pasted
 back. Don't use `set -e`: chain with `&&` each step that is meaningless or unsafe after an
 earlier one fails (e.g. a test run after its setup), and leave independent steps unchained, so
-they run regardless. Where steps differ between KVM and TCG hosts, set the difference in a
-variable on the block's first line.
+they run regardless.
 
 A pull request may be raised while its tests are still running. Its description then says which
 results are pending; as they come in, record them there, and push any fixes they call for to
