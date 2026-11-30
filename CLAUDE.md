@@ -40,9 +40,9 @@ the runtime or the scripts.
   a system call list in `runcvm-scripts/seccomp/`, also run
   `sudo build-utils/make-seccomp-profile.sh` to rebuild `/opt/runcvm/scripts/seccomp/profile.json`
   and `engine-plus.json` from the copied lists.
-- RunCVM needs KVM (`/dev/kvm`). CI (`.github/workflows/ci.yml` and `arm64-metal.yml`) runs
+- RunCVM needs KVM (`/dev/kvm`). CI (`.github/workflows/ci.yml`) runs
   the tests in real Container/VMs under KVM: GitHub's x86-64 runners provide nested KVM, and
-  arm64 runs on a metal host. The integration tests need a Docker daemon with the `runcvm`
+  its AWS job runs the arm64 tests on an AWS metal host. The integration tests need a Docker daemon with the `runcvm`
   runtime registered. Check what the current environment has before choosing what to test, and
   say plainly in any report what could not be tested there (e.g. "not tested on KVM", "not
   tested with Podman").

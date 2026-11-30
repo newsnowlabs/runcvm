@@ -98,12 +98,12 @@ a test that sets the same variable or option keeps its own value; tests that
 check the VM's size against its defaults leave out the size. Fewer Container/VMs at once (RUNCVM_TEST_JOBS) also lightens the
 load on a small host.
 
-Image refresh (--pull, or RUNCVM_TEST_PULL=1): tests pull the images they boot
-before using them (Python framework helper pull_images), so that a tag that
-upstream re-points to new images, such as alpine:3.24 or fedora:45 at each
-rebuild, is tested as published now. Without it, docker pulls an image only if
-the host has no copy, so a host goes on testing the copy it first pulled, and
-runs need no network access for images already present. Tests see
+Image refresh (--pull, or RUNCVM_TEST_PULL=1): tests that pull the images they
+boot before using them (Python framework helper pull_images) pull every image,
+so that a tag that upstream re-points to new images, such as alpine:3.24 or
+fedora:45 at each rebuild, is tested as published now. Without it, they pull
+only the images the host lacks, so a host goes on testing the copy it first
+pulled, and runs need no network access for images already present. Tests see
 RUNCVM_TEST_PULL=1 or 0.
 
 Detail lines (framework helper log_detail) record step-by-step progress, such
