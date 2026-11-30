@@ -2,7 +2,7 @@
 # Finds whether earlier CI runs on a pull request's head commit already passed the jobs that this
 # run would run, so that ci.yml can skip them when the pull request is marked ready for review.
 # Prints two lines for $GITHUB_OUTPUT:
-#   covered=true|false      the GH jobs: selftest, the build and test jobs, and the arm64 job
+#   covered=true|false      the GH jobs: selftest, the test jobs (and so the build), and arm64
 #   covered_aws=true|false  the AWS job, which runs only where AWS is "true"
 # Each says why on stderr. Any failure of this script prints false for both, so that CI runs.
 #

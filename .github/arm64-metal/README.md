@@ -28,10 +28,14 @@ arm64 tests on a `.metal` host that it launches for the run and terminates after
 
 ## When it runs
 
-Nightly (every tier, on `main`); on pull requests labelled `ci:arm64` (the core tier, or the
-tier that `ci:extended` or `ci:all` selects); and by hand from the Actions tab, on any branch,
-with the `hosts` input `AWS` or `GH and AWS`. Pull requests from forks are skipped: GitHub gives
-them no OIDC token.
+The AWS job runs at these times:
+
+- Nightly, on `main`: every tier.
+- On pull requests labelled `ci:arm64`: the core tier. If the pull request also has `ci:extended`
+  or `ci:all`, the job runs that tier.
+- By hand from the Actions tab, on any branch: set the `hosts` input to `AWS` or `GH and AWS`.
+
+The job does not run for pull requests from forks. GitHub gives them no OIDC token.
 
 The tests run under each engine in turn, on the same host, as for `ci.yml`'s tests:
 
@@ -211,12 +215,13 @@ aws iam create-open-id-connect-provider \
   --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
 ```
 
-Create the role with this trust policy, saved as `trust.json`, which admits this repository's
-branches (nightly runs on `main`, and runs by hand on any branch) and its pull requests, and
-nothing else. Only the repository's writers can push a branch or start a run by hand, and they
-can already run any workflow through a pull request, so admitting every branch admits no one
-new. GitHub gives no OIDC token to a pull request from a fork, so `pull_request` admits only
-pull requests from this repository's own branches. `refs/heads/*` matches no tag:
+Create the role with this trust policy, saved as `trust.json`. The policy admits this
+repository's branches and its pull requests, and nothing else. The nightly run uses `main`. A run
+by hand uses the branch that it runs on. Only the repository's writers can push a branch or start
+a run by hand. Those writers can already run any workflow through a pull request. So admitting
+every branch admits no one new. GitHub gives no OIDC token to a pull request from a fork, so
+`pull_request` admits only pull requests from this repository's own branches. The pattern
+`refs/heads/*` matches every branch and no tag. This is the policy:
 
 ```json
 {

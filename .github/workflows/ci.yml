@@ -10,9 +10,9 @@
 #   request, this applies to the pull request's whole diff.
 # - A commit message containing "[skip ci]" (or "[ci skip]", "[no ci]") skips the run for a push
 #   whose latest commit it is: GitHub's own rule, for pull requests and pushes to main alike.
-# - Draft pull requests run nothing; marking one ready for review runs CI, unless earlier runs on
-#   the pull request's head commit (e.g. by hand, while it was a draft) passed every job it would
-#   run: see the engines job.
+# - Draft pull requests run nothing; marking one ready for review runs CI, except the GH jobs or
+#   the AWS job where earlier runs on the pull request's head commit (e.g. by hand, while it was
+#   a draft) passed them: see the engines job.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
 #   - ci:extended  runs the extended tier (tests/run --tier extended) in place of the core tier.
@@ -25,7 +25,8 @@
 #                  push while present; not for pull requests from forks, which GitHub gives no
 #                  OIDC token. ci:podman and ci:podman:all select its engines too.
 #   Adding ci:extended, ci:all, ci:podman or ci:podman:all runs the GH integration tests; adding
-#   ci:arm64 runs the AWS job; other labels run nothing.
+#   ci:arm64 runs the AWS job; adding any ci: label but ci:skip also runs the GH arm64 job. Other
+#   labels run nothing.
 # - Nightly, on main, the GH jobs and the AWS job: every tier, under Docker and under the
 #   runner's Podman, and on Saturdays (UTC) under each static Podman build too, with a build that
 #   uses no
@@ -125,8 +126,8 @@ jobs:
     name: GH · selftest
     # Pull requests: not drafts, nor with ci:skip; and not for label changes, except removing
     # ci:skip, since labels select the integration tests' tier, which selftest does not use. Not
-    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
-    # engines job is skipped.
+    # when earlier runs passed the GH jobs (see the engines job); !cancelled() lets it run when
+    # the engines job is skipped.
     needs: engines
     if: >-
       needs.engines.outputs.covered != 'true' && !cancelled() &&
@@ -158,7 +159,7 @@ jobs:
 
   build:
     name: GH · amd64 · build
-    # Runs when the engines job runs, unless earlier runs passed every job (see the engines job).
+    # Runs when the engines job runs, unless earlier runs passed the GH jobs (see the engines job).
     # The test jobs need this one, so they run or are skipped with it.
     needs: engines
     if: needs.engines.outputs.covered != 'true'
@@ -419,8 +420,8 @@ jobs:
     # One job runs every test selected, so its shard is 1/1.
     name: GH · arm64 · docker · 1/1
     # Pull requests: as the engines job, and also for adding any other ci: label but ci:skip. Not
-    # when earlier runs passed every job (see the engines job); !cancelled() lets it run when the
-    # engines job is skipped.
+    # when earlier runs passed the GH jobs (see the engines job); !cancelled() lets it run when
+    # the engines job is skipped.
     needs: engines
     if: >-
       needs.engines.outputs.covered != 'true' && !cancelled() &&
