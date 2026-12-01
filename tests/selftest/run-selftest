@@ -394,6 +394,46 @@ class RunnerTests(unittest.TestCase):
         finally:
             ft.cleanup()
 
+    def test_shard_by_duration(self):
+        ft = FakeTests()
+        try:
+            for name in ("a1", "a2", "a3", "a4", "a5", "a6"):
+                ft.add(name, "#!/bin/sh\nexit 0\n")
+
+            def shards():
+                return [[line.split()[0] for line in ft.run("--list", "--shard", "%d/2" % i).out.splitlines()]
+                        for i in (1, 2)]
+
+            # Without a durations file, each test counts the same, so shards take turns in name order.
+            self.assertEqual(shards(), [["a1", "a3", "a5"], ["a2", "a4", "a6"]])
+            # a5 is not listed, so counts as the middle listed duration (50). From the longest down, each test goes to
+            # the shard with the least total: a1, a2, a3, a5, a4, a6 to shards 1, 2, 2, 1, 2, 1.
+            with open(os.path.join(ft.dir, "durations"), "w") as f:
+                f.write("# comment\na1 100\na2 60\na3 50\na4 40\na6 10\n")
+            self.assertEqual(shards(), [["a1", "a5", "a6"], ["a2", "a3", "a4"]])
+            r = ft.run("--shard", "2/2")
+            self.assertEqual(r.rc, 0, r.out)
+            self.assertEqual([t["name"] for t in r.json()["tests"]], ["a2", "a3", "a4"])
+
+            # update-durations: the mean of each test's durations in the results found, at least 1;
+            # a test that the results do not include keeps its duration.
+            shutil.copy(os.path.join(TESTS, "update-durations"), ft.dir)
+            for i, (a1, a2) in enumerate(((30, 0), (50, 1))):
+                d = os.path.join(ft.root, "results", "engine-%d" % i)
+                os.makedirs(d)
+                with open(os.path.join(d, "results.json"), "w") as f:
+                    json.dump({"tests": [{"name": "a1", "status": "pass", "duration": a1},
+                                         {"name": "a2", "status": "skip", "duration": a2},
+                                         {"name": "a3", "status": "running", "duration": 999}]}, f)
+            p = subprocess.run([os.path.join(ft.dir, "update-durations"), os.path.join(ft.root, "results")],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            self.assertEqual(p.returncode, 0, p.stdout)
+            with open(os.path.join(ft.dir, "durations")) as f:
+                lines = [line.split() for line in f if not line.startswith("#")]
+            self.assertEqual(lines, [["a1", "40"], ["a2", "1"], ["a3", "50"], ["a4", "40"], ["a6", "10"]])
+        finally:
+            ft.cleanup()
+
     def test_parallel_remove(self):
         ft = FakeTests()
         try:
