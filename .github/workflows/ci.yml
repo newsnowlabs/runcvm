@@ -334,6 +334,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          # udevadm trigger returns before udev applies the rule: wait for it, for up to 10 seconds.
+          tries=0
+          until { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || [ $tries -ge 20 ]; do
+            sleep 0.5
+            tries=$((tries + 1))
+          done
           ls -l /dev/kvm
           [ -r /dev/kvm ] && [ -w /dev/kvm ]
 
@@ -465,10 +471,16 @@ jobs:
           uname -a; nproc; free -m; df -h / | tail -1
           lsmod | grep -E '^(kvm|br_netfilter)' || true
           docker version --format 'Docker: client {{.Client.Version}}, server {{.Server.Version}}'
+          # Not expected to run on GitHub's arm64 runners, which have no /dev/kvm.
           if [ -e /dev/kvm ]; then
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
             sudo udevadm control --reload-rules
             sudo udevadm trigger --name-match=kvm
+            tries=0
+            until { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || [ $tries -ge 20 ]; do
+              sleep 0.5
+              tries=$((tries + 1))
+            done
             ls -l /dev/kvm
             [ -r /dev/kvm ] && [ -w /dev/kvm ]
             echo "kvm=true" >>"$GITHUB_OUTPUT"

@@ -307,6 +307,7 @@ jobs:
 
       - name: Open /dev/kvm to the runner user, where there is one
         run: |
+          # Not expected to run on GitHub's arm64 runners, which have no /dev/kvm.
           if [ -e /dev/kvm ]; then
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
             sudo udevadm control --reload-rules
