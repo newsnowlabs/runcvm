@@ -250,6 +250,9 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          # udevadm trigger returns before udev applies the rule.
+          sudo udevadm settle
+          ls -l /dev/kvm
           [ -r /dev/kvm ] && [ -w /dev/kvm ]
 
       - name: Install RunCVM from staging
@@ -304,6 +307,8 @@ jobs:
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
             sudo udevadm control --reload-rules
             sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle
+            ls -l /dev/kvm
           else
             echo "No /dev/kvm: the Container/VM runs under software emulation"
           fi
