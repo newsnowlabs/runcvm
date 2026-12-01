@@ -13,9 +13,9 @@
 # 4. Publish, only once every test passes, in the GitHub Environment 'release': copies staging:<tag>
 #    to <tag> on both registries, with the image's org.opencontainers.image.* labels as the index's
 #    annotations, and moves the channel tag on both (see below).
-# 5. Where there is a channel tag, builds and pushes the test environment image,
-#    ghcr.io/newsnowlabs/runcvm/images/test-l1, as <tag>, the channel tag and sha-<commit>, with
-#    the published release preinstalled (tests/env/build.sh). It never includes Claude Code.
+# 5. Builds and pushes the test environment image, ghcr.io/newsnowlabs/runcvm/images/test-l1, as
+#    <tag>, sha-<commit> and the channel tag, if there is one, with the published release
+#    preinstalled (tests/env/build.sh). It never includes Claude Code.
 #
 # What runs, and when. Each starts the same jobs, for a tag that starts 'v' and a digit:
 # - A tag pushed (e.g. 'git push origin v2.0.0-pre10'). This publishes images without a GitHub
@@ -28,8 +28,9 @@
 #
 # The channel tag:
 # - A tag ending '-test' and digits (e.g. v2.0.0-pre10-test1): none. Such a tag tests this
-#   workflow: it publishes only <tag>, and builds no test-l1. Afterwards, delete the git tag,
-#   <tag> on both registries, and staging:<tag>.
+#   workflow: it publishes <tag>, and test-l1 as <tag> and sha-<commit>, and moves no channel tag.
+#   Afterwards, delete the git tag, <tag> on both registries, test-l1:<tag>, and staging:<tag>. A
+#   release on the same commit replaces test-l1:sha-<commit>.
 # - A release: 'next' if GitHub marks it a pre-release, else 'latest'.
 # - Otherwise, from the tag: 'latest' for vX.Y.Z; 'next' for a tag with a suffix (e.g. v2.0.0-pre10).
 #
@@ -382,7 +383,6 @@ jobs:
   test-l1:
     name: GH · amd64 · test-l1
     needs: [plan, publish]
-    if: needs.plan.outputs.channel != 'none'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -417,4 +417,7 @@ jobs:
       - name: Build and push test-l1
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
-        run: tests/env/build.sh --tag "$TAG" --tag "$CHANNEL" --runcvm-image "$DOCKERHUB_REPO:$TAG" --push
+        run: |
+          tags=(--tag "$TAG")
+          [ "$CHANNEL" = none ] || tags+=(--tag "$CHANNEL")
+          tests/env/build.sh "${tags[@]}" --runcvm-image "$DOCKERHUB_REPO:$TAG" --push
