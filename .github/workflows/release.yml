@@ -1,6 +1,6 @@
 # Publishes a RunCVM release as a multi-architecture image (linux/amd64 and linux/arm64), on
 # Docker Hub (newsnowlabs/runcvm) and on GitHub's container registry (ghcr.io/newsnowlabs/runcvm),
-# from the release's git tag.
+# from a git tag.
 #
 # 1. Build: each architecture builds natively, on GitHub's ubuntu-24.04 and ubuntu-24.04-arm
 #    runners, with build/build.sh, and pushes its image to the staging repository
@@ -12,20 +12,30 @@
 #    otherwise under software emulation) and reports the architecture.
 # 4. Publish, only once every test passes, in the GitHub Environment 'release': copies staging:<tag>
 #    to <tag> on both registries, with the image's org.opencontainers.image.* labels as the index's
-#    annotations, then moves the channel tag on both: 'latest' for a release, 'next' for a
-#    pre-release (e.g. v2.0.0-pre10).
-# 5. For a release (not a pre-release), builds and pushes the test environment image,
+#    annotations, and moves the channel tag on both (see below).
+# 5. Where the channel tag is 'latest', builds and pushes the test environment image,
 #    ghcr.io/newsnowlabs/runcvm/images/test-l1, as <tag>, 'latest' and sha-<commit>, with the
 #    published release preinstalled (tests/env/build.sh). It never includes Claude Code.
 #
-# What runs, and when:
-# - A release published on GitHub: its tag; 'next' if GitHub marks it a pre-release, else 'latest'.
-# - By hand (workflow_dispatch): the tag input names an existing git tag, and the prerelease input
-#   chooses the channel tag.
+# What runs, and when. Each starts the same jobs, for a tag that starts 'v' and a digit:
+# - A tag pushed (e.g. 'git push origin v2.0.0-pre10'). This publishes images without a GitHub
+#   release, which would notify the repository's watchers; a release can follow, from the same tag.
+# - A release published on GitHub, for its tag. If a run for a pushed tag of the same name is
+#   waiting, running or passed, this run builds nothing: a release that creates its tag starts both
+#   runs, and the images come from the first. A failed run does not count, so that publishing the
+#   release tries again.
+# - By hand (workflow_dispatch), run on the tag (e.g. 'gh workflow run release.yml --ref v2.0.0').
+#
+# The channel tag:
+# - A tag ending '-test' and digits (e.g. v2.0.0-pre10-test1): none. Such a tag tests this
+#   workflow: it publishes only <tag>, and builds no test-l1. Afterwards, delete the git tag,
+#   <tag> on both registries, and staging:<tag>.
+# - A release: 'next' if GitHub marks it a pre-release, else 'latest'.
+# - Otherwise, from the tag: 'latest' for vX.Y.Z; 'next' for a tag with a suffix (e.g. v2.0.0-pre10).
 #
 # Credentials: pushes to ghcr.io use the job's GITHUB_TOKEN (packages: write). Pushes to Docker Hub
-# use DOCKERHUB_USERNAME and DOCKERHUB_RELEASE_TOKEN, a token with write access, which are secrets
-# of the Environment 'release' alone, so that no other workflow or job can read them. Pulls during
+# use DOCKERHUB_USERNAME and DOCKERHUB_RELEASE_TOKEN, a token with write access, which is a secret
+# of the Environment 'release' alone, so that no other workflow or job can read it. Pulls during
 # the build and the tests use the repository's read-only DOCKERHUB_TOKEN, as ci.yml does.
 #
 # Check names: 'Release / <job>', each part of a job's name separated by ' · ': the host (GH:
@@ -33,37 +43,83 @@
 name: Release
 
 on:
+  push:
+    tags: ['v*']
   release:
     types: [published]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: the git tag to release (e.g. v2.0.0)
-        required: true
-      prerelease:
-        description: move 'next' (a pre-release), not 'latest'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 env:
-  TAG: ${{ github.event.release.tag_name || inputs.tag }}
-  CHANNEL: ${{ (github.event.release.prerelease || inputs.prerelease) && 'next' || 'latest' }}
+  TAG: ${{ github.event.release.tag_name || github.ref_name }}
   STAGING: ghcr.io/newsnowlabs/runcvm/staging
   DOCKERHUB_REPO: newsnowlabs/runcvm
   GHCR_REPO: ghcr.io/newsnowlabs/runcvm
 
 # One release run per tag at a time; a second run for the same tag waits rather than cancelling.
 concurrency:
-  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: GH · plan
+    if: github.repository == 'newsnowlabs/runcvm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - name: Choose the channel tag, and whether to build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::$TAG is not a release tag (v and a digit)"; exit 1 ;;
+          esac
+          if [ "$EVENT" = workflow_dispatch ] && [ "$REF_TYPE" != tag ]; then
+            echo "::error::run this workflow on a tag (--ref <tag>), not on a branch"; exit 1
+          fi
+          if [[ "$TAG" =~ -test[0-9]+$ ]]; then
+            channel=none
+          elif [ "$EVENT" = release ]; then
+            [ "$PRERELEASE" = true ] && channel=next || channel=latest
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            channel=latest
+          else
+            channel=next
+          fi
+          build=true
+          if [ "$EVENT" = release ]; then
+            # The push run that a release's new tag starts can be created a few seconds after
+            # this run.
+            sleep 30
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=push&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")
+                     | select(.status != \"completed\" or .conclusion == \"success\") | .html_url] | .[]")
+            if [ -n "$runs" ]; then
+              build=false
+              echo "Runs for the pushed tag $TAG build its images: $runs" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "Tag $TAG, channel tag $channel, build $build" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "channel=$channel" >>"$GITHUB_OUTPUT"
+          echo "build=$build" >>"$GITHUB_OUTPUT"
+
   build:
     name: GH · ${{ matrix.arch }} · build
-    if: github.repository == 'newsnowlabs/runcvm'
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: true
       matrix:
@@ -78,16 +134,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      # The whole history and the tags, so that build.sh's 'git describe --tags' gives the tag
-      # itself as the image's version.
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.TAG }}
-          fetch-depth: 0
 
       - name: Check the tag
         run: |
-          [ "$(git describe --tags --exact-match)" = "$TAG" ] ||
+          [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)" ] ||
             { echo "::error::$TAG is not a tag on this commit"; exit 1; }
 
       - name: Log in to Docker Hub (pulls)
@@ -108,9 +161,12 @@ jobs:
         id: buildx
 
       # A fresh build, with no cache, pulling its base images afresh, as for the nightly CI run.
+      # RUNCVM_VERSION gives the tag as the image's version: one commit can carry more than one
+      # tag (e.g. v2.0.0-pre10-test1 and v2.0.0-pre10), and 'git describe' gives only one of them.
       - name: Build RunCVM
         env:
           BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
+          RUNCVM_VERSION: ${{ env.TAG }}
         run: |
           # gitlab.alpinelinux.org refuses requests from GitHub-hosted runners (HTTP 418), so the
           # Alpine build stages use aports' GitHub mirror and Alpine's distfiles mirror.
@@ -264,8 +320,8 @@ jobs:
           [ "$(docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=auto alpine uname -m)" = aarch64 ]
 
   publish:
-    name: publish
-    needs: [test-amd64, test-arm64]
+    name: GH · publish
+    needs: [plan, test-amd64, test-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # The Environment holds the Docker Hub write token; its protection rules (e.g. required
@@ -287,6 +343,8 @@ jobs:
       # The index's annotations carry the image's org.opencontainers.image.* labels, from which
       # GitHub links the ghcr.io package to this repository, as build.sh's --push does.
       - name: Publish the tag and move the channel tag
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
         run: |
           labels=$(docker buildx imagetools inspect --format '{{json (index .Image "linux/amd64").Config.Labels}}' "$STAGING:$TAG")
           annotations=()
@@ -295,16 +353,21 @@ jobs:
           done < <(jq -r 'to_entries[] | select(.key | startswith("org.opencontainers.image.")) | "\(.key)=\(.value)"' <<<"$labels")
           [ ${#annotations[@]} -gt 0 ] || { echo "::error::no org.opencontainers.image.* labels"; exit 1; }
           for repo in "$DOCKERHUB_REPO" "$GHCR_REPO"; do
-            docker buildx imagetools create "${annotations[@]}" \
-              --tag "$repo:$TAG" --tag "$repo:$CHANNEL" "$STAGING:$TAG"
+            tags=(--tag "$repo:$TAG")
+            [ "$CHANNEL" = none ] || tags+=(--tag "$repo:$CHANNEL")
+            docker buildx imagetools create "${annotations[@]}" "${tags[@]}" "$STAGING:$TAG"
             docker buildx imagetools inspect "$repo:$TAG"
           done
-          echo "Published $TAG and moved $CHANNEL on $DOCKERHUB_REPO and $GHCR_REPO" >>"$GITHUB_STEP_SUMMARY"
+          if [ "$CHANNEL" = none ]; then
+            echo "Published $TAG, and moved no channel tag, on $DOCKERHUB_REPO and $GHCR_REPO" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "Published $TAG and moved $CHANNEL on $DOCKERHUB_REPO and $GHCR_REPO" >>"$GITHUB_STEP_SUMMARY"
+          fi
 
   test-l1:
     name: GH · amd64 · test-l1
-    needs: publish
-    if: github.event.release.prerelease != true && inputs.prerelease != true
+    needs: [plan, publish]
+    if: needs.plan.outputs.channel == 'latest'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
