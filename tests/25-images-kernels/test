@@ -146,6 +146,9 @@ CASES += [("image-os-release-link", [], [link_image, "sh", "-c", PROBE], "alpine
 # rather than in parallel (initramfs_async=0).
 CASES += [(c[0] + "-async0", c[1] + ["--env=RUNCVM_KERNEL_APPEND=initramfs_async=0"]) + tuple(c[2:])
           for c in CASES if c[3] == "ubuntu"]
+# DIAGNOSTIC ONLY: twins of each Ubuntu-kernel case with more memory than RunCVM's default (512M).
+CASES += [(c[0] + "-mem" + m, c[1] + ["--memory=" + m]) + tuple(c[2:])
+          for m in ("768m", "1g") for c in list(CASES) if c[3] == "ubuntu" and not c[0].endswith("-async0")]
 
 # The cases whose image's distribution has no RunCVM kernel, so whose output shows the warning.
 FALLBACK_CASES = {"image-archlinux", "image-ghcr.io-newsnowlabs-runcvm-images-mirrored-wolfi-base"}
