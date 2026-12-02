@@ -146,14 +146,35 @@ CASES += [("image-os-release-link", [], [link_image, "sh", "-c", PROBE], "alpine
 FALLBACK_CASES = {"image-archlinux", "image-ghcr.io-newsnowlabs-runcvm-images-mirrored-wolfi-base"}
 
 
+def diagnose(name, r):
+    """DIAGNOSTIC ONLY (branch claude/test25-diag, not for merging): log what is known about a
+    probe case that printed no pwd= line."""
+    c = t.unique(name)
+    lines = ["DIAG %s: status %d, combined output %d bytes: %r" % (name, r.returncode, len(r.stdout), r.stdout)]
+    i = subprocess.run(["docker", "inspect", "-f",
+                        "{{json .State}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}", c],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    lines.append("DIAG %s: inspect: %s" % (name, i.stdout.strip()))
+    lg = subprocess.run(["docker", "logs", c], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        universal_newlines=True, errors="replace")
+    lines.append("DIAG %s: logs stdout %r" % (name, lg.stdout))
+    lines.append("DIAG %s: logs stderr %r" % (name, lg.stderr))
+    t.log("\n".join(lines))
+
+
 def run(args):
     """Boot one case's Container/VM. A case that takes longer than TIMEOUT gets exit status 124,
     with the output so far, so that its checks fail and the other cases' checks still run. Its
     Container/VM is then removed."""
     name, opts, image_cmd = args
     try:
-        return t.docker("run", "--rm", "--pull=never", "--name", t.unique(name), *t.labels(),
-                        "--runtime=" + t.RUNTIME, *t.vm_opts(), *opts, *image_cmd, timeout=TIMEOUT)
+        r = t.docker("run", "--pull=never", "--name", t.unique(name), *t.labels(),
+                     "--runtime=" + t.RUNTIME, "--env=RUNCVM_DIAG_KLOG=1", *t.vm_opts(), *opts, *image_cmd,
+                     timeout=TIMEOUT)
+        if image_cmd[-1] == PROBE and ("pwd=" not in r.stdout or os.environ.get("DIAG_FORCE") == name):
+            diagnose(name, r)
+        t.docker("rm", "-f", t.unique(name))
+        return r
     except subprocess.TimeoutExpired as e:
         out = e.stdout or ""
         if isinstance(out, bytes):
@@ -167,7 +188,11 @@ RUNS = [(c[0], c[1], c[2]) for c in CASES] + [
     ("user-image", [], [user_image, "sh", "-c", PROBE]),
     ("no-entrypoint", [], [ALPINE, "/no/such/program"]),
 ]
-results = dict(zip([r[0] for r in RUNS], t.parallel(run, RUNS)))
+# DIAGNOSTIC ONLY: run every case DIAG_ROUNDS times, to give the lost-output fault more chances.
+# The checks below use the last round's results.
+for _round in range(int(os.environ.get("DIAG_ROUNDS", "3"))):
+    t.log("DIAG round %d" % (_round + 1))
+    results = dict(zip([r[0] for r in RUNS], t.parallel(run, RUNS)))
 
 
 def field(output, key):

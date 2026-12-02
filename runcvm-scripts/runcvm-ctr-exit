@@ -47,6 +47,17 @@ elif [ -n "$1" ]; then
   CODE=$(( ($1+1)/2 ))
 fi
 
+# DIAGNOSTIC ONLY (branch claude/test25-diag, not for merging): with RUNCVM_DIAG_KLOG=1, write
+# what this script saw to stderr, each line prefixed 'DIAGKLOG: '.
+if [ "$RUNCVM_DIAG_KLOG" = "1" ]; then
+  {
+    echo "arg1=[$1] code=[${CODE:-}] exitcode-file=$([ -f /.runcvm/exitcode ] && echo yes || echo no) console=$(cat /.runcvm/console 2>/dev/null)"
+    ls -la /.runcvm/state 2>&1
+    echo "kernel.log:"
+    cat /.runcvm/state/kernel.log 2>&1
+  } | while IFS= read -r l; do echo "DIAGKLOG: $l"; done >&2
+fi
+
 # Workaround for https://github.com/cirosantilli/linux-kernel-module-cheat/issues/110
 tput smam 2>/dev/null
 
