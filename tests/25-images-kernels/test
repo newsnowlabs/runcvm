@@ -186,12 +186,15 @@ for name, opts, image_cmd, dist, modprobe in CASES:
     if not t.check("%s: booted" % name, 0, r.returncode):
         t.log("output:\n%s" % r.stdout)
         continue
+    passed = True
     if expected:
-        t.check("%s: runs the %s kernel" % (name, dist), expected, field(r.stdout, "uname"))
+        passed &= t.check("%s: runs the %s kernel" % (name, dist), expected, field(r.stdout, "uname"))
     if modprobe is not None:
-        t.check("%s: modprobe ip_vs works" % name, modprobe, field(r.stdout, "modprobe") == "ok")
-    t.check("%s: %s the fallback-kernel warning" % (name, "shows" if name in FALLBACK_CASES else "does not show"),
-            name in FALLBACK_CASES, FALLBACK_WARNING in r.stdout)
+        passed &= t.check("%s: modprobe ip_vs works" % name, modprobe, field(r.stdout, "modprobe") == "ok")
+    passed &= t.check("%s: %s the fallback-kernel warning" % (name, "shows" if name in FALLBACK_CASES else "does not show"),
+                      name in FALLBACK_CASES, FALLBACK_WARNING in r.stdout)
+    if not passed:
+        t.log("%s: output (%d bytes):\n%s" % (name, len(r.stdout), r.stdout))
 
 r = results["user-image"]
 t.check("image USER applies", "1000", field(r.stdout, "id"))
