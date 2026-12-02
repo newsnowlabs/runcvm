@@ -33,9 +33,27 @@ pid1_exit_status() {
   fi
 }
 
+# Prints the message of the first kernel panic in the kernel log that is not PID 1's exit. Such a
+# panic ended the VM before or while the workload ran. For example, the kernel ran out of memory
+# while it booted.
+kernel_panic() {
+  local line
+
+  [ -f /.runcvm/state/kernel.log ] || return 1
+  while IFS= read -r line
+  do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ "Kernel panic - not syncing: "(.*)$ ]] && [[ "${BASH_REMATCH[1]}" != "Attempted to kill init!"* ]]; then
+      echo "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done </.runcvm/state/kernel.log
+  return 1
+}
+
 # The exit status, in order of preference: the one the workload saved in /.runcvm/exitcode; PID 1's,
-# from the kernel log; or the one the workload gave qemu-exit, which on x86 ends QEMU with status
-# 1+2*<status> ($1).
+# from the kernel log; 1, with an error, after any other kernel panic; or the one the workload gave
+# qemu-exit, which on x86 ends QEMU with status 1+2*<status> ($1).
 if [ -f /.runcvm/exitcode ]; then
   read CODE </.runcvm/exitcode
 
@@ -43,6 +61,9 @@ if [ -f /.runcvm/exitcode ]; then
   CODE=$(( $CODE & 255 ))
 elif CODE=$(pid1_exit_status); then
   :
+elif PANIC=$(kernel_panic); then
+  echo "RunCVM: Error: the VM's kernel panicked: $PANIC" >&2
+  CODE=1
 elif [ -n "$1" ]; then
   CODE=$(( ($1+1)/2 ))
 fi
