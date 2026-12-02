@@ -142,6 +142,11 @@ if X86_64:
     CASES += [("image-openwrt-" + OPENWRT_RELEASE, [], [OPENWRT_IMAGE, "sh", "-c", PROBE], "openwrt", None)]
 CASES += [("image-os-release-link", [], [link_image, "sh", "-c", PROBE], "alpine", None)]
 
+# DIAGNOSTIC ONLY: a twin of each Ubuntu-kernel case, with the initramfs unpacked before init
+# rather than in parallel (initramfs_async=0).
+CASES += [(c[0] + "-async0", c[1] + ["--env=RUNCVM_KERNEL_APPEND=initramfs_async=0"]) + tuple(c[2:])
+          for c in CASES if c[3] == "ubuntu"]
+
 # The cases whose image's distribution has no RunCVM kernel, so whose output shows the warning.
 FALLBACK_CASES = {"image-archlinux", "image-ghcr.io-newsnowlabs-runcvm-images-mirrored-wolfi-base"}
 
@@ -190,7 +195,7 @@ RUNS = [(c[0], c[1], c[2]) for c in CASES] + [
 ]
 # DIAGNOSTIC ONLY: run every case DIAG_ROUNDS times, to give the lost-output fault more chances.
 # The checks below use the last round's results.
-for _round in range(int(os.environ.get("DIAG_ROUNDS", "3"))):
+for _round in range(int(os.environ.get("DIAG_ROUNDS", "5"))):
     t.log("DIAG round %d" % (_round + 1))
     results = dict(zip([r[0] for r in RUNS], t.parallel(run, RUNS)))
 
