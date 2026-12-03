@@ -11,7 +11,7 @@ in which dummy and vxlan are modules that nothing loads at boot:
 - a value that is not a comma-separated list of module names is rejected at
   creation, with an error naming RUNCVM_KERNEL_MODULES;
 - a module the VM's kernel lacks stops the Container/VM before its workload
-  starts, with exit status 1 and an error naming the module.
+  starts, with exit status 241 and an error naming the module.
 
 The workload does not see RUNCVM_KERNEL_MODULES in its environment.
 """
@@ -65,7 +65,7 @@ for label, value in (("bad-name", "dummy;vxlan"), ("empty-item", "dummy,,vxlan")
 for init in (False, True):
     mode = "--init" if init else "no --init"
     r = run("missing" + ("-init" if init else ""), "--env", "RUNCVM_KERNEL_MODULES=dummy,no_such_module", init=init)
-    t.check("missing module, %s: exit status" % mode, 1, r.returncode)
+    t.check("missing module, %s: exit status" % mode, 241, r.returncode)
     t.check("missing module, %s: error names the module" % mode, True, "no_such_module" in r.stdout)
     t.check("missing module, %s: workload did not run" % mode, None, parse(r).get("dummy"))
 

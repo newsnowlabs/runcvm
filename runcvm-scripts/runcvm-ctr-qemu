@@ -27,8 +27,11 @@ INIT="init=$RUNCVM_GUEST/scripts/runcvm-vm-init"
 # Must export TERMINFO so curses library can find terminfo database.
 export TERMINFO="$RUNCVM_GUEST/usr/share/terminfo"
 
+# Writes error $1 to stderr and ends the script. The Container/VM exits with status $2 (by default
+# EXIT_CONFIG_ERROR), which runcvm-ctr-exit reads from /.runcvm/exitcode.
 error() {
   echo "$1" >&2
+  echo "${2:-$EXIT_CONFIG_ERROR}" 2>/dev/null >/.runcvm/exitcode || true
   exit 1
 }
 
@@ -393,7 +396,7 @@ disk_create_file() {
   [ -d "${dir:-/}" ] || mkdir -p "$dir"
 
   ( set -o noclobber; : >"$file" ) 2>/dev/null || \
-    error "Error: disk spec '${DISK_SPEC[$id]}' invalid: src '${DISK_SRC[$id]}' exists, though it did not when the disks were checked"
+    error "Error: disk spec '${DISK_SPEC[$id]}' invalid: src '${DISK_SRC[$id]}' exists, though it did not when the disks were checked" "$EXIT_VM_FAILURE"
 
   busybox truncate -s "${DISK_SIZE[$id]}" "$file" >&2 || \
     error "Error: disk spec '${DISK_SPEC[$id]}' invalid: truncate on '${DISK_SRC[$id]}' with size '${DISK_SIZE[$id]}' failed"
@@ -1112,11 +1115,11 @@ disks_create() {
       path=$(which "${DISK_FS_MKFS[0]}")
       MKE2FS_CONFIG="$RUNCVM_GUEST/etc/mke2fs.conf" BLKID_CONF="$RUNCVM_GUEST/etc/blkid.conf" BLKID_FILE=/dev/null \
         "$path" "${DISK_FS_MKFS[@]:1}" "${populate[@]}" "${DISK_SRC_FILE[$id]}" >&2 || \
-        error "Error: disk spec '${DISK_SPEC[$id]}' invalid: ${DISK_FS_MKFS[0]} on '${DISK_SRC[$id]}' with fs '${DISK_FS[$id]}' failed"
+        error "Error: disk spec '${DISK_SPEC[$id]}' invalid: ${DISK_FS_MKFS[0]} on '${DISK_SRC[$id]}' with fs '${DISK_FS[$id]}' failed" "$EXIT_VM_FAILURE"
 
       DISK_UUID[$id]=$(blkid -p -s UUID -o value "${DISK_SRC_FILE[$id]}") || true
       if [ -z "${DISK_UUID[$id]}" ]; then
-        error "Error: disk spec '${DISK_SPEC[$id]}' invalid: no filesystem UUID found in src '${DISK_SRC[$id]}'"
+        error "Error: disk spec '${DISK_SPEC[$id]}' invalid: no filesystem UUID found in src '${DISK_SRC[$id]}'" "$EXIT_VM_FAILURE"
       fi
 
       if [ "${DISK_FS_MKFS[0]}" != "mke2fs" ]; then
@@ -1173,11 +1176,11 @@ do_root_disk() {
 
     MKE2FS_CONFIG="$RUNCVM_GUEST/etc/mke2fs.conf" BLKID_CONF="$RUNCVM_GUEST/etc/blkid.conf" BLKID_FILE=/dev/null \
       mke2fs -q -F -t ext4 -d "$RUNCVM_VM_MOUNTPOINT" -E one_file_system "${excludes[@]}" "$src" >&2 || \
-      error "Error: disk spec '$spec' invalid: mke2fs on '${DISK_SRC[$id]}' with fs 'ext4' failed"
+      error "Error: disk spec '$spec' invalid: mke2fs on '${DISK_SRC[$id]}' with fs 'ext4' failed" "$EXIT_VM_FAILURE"
 
     DISK_UUID[$id]=$(blkid -p -s UUID -o value "$src") || true
     if [ -z "${DISK_UUID[$id]}" ]; then
-      error "Error: disk spec '$spec' invalid: no filesystem UUID found in src '${DISK_SRC[$id]}'"
+      error "Error: disk spec '$spec' invalid: no filesystem UUID found in src '${DISK_SRC[$id]}'" "$EXIT_VM_FAILURE"
     fi
   fi
 
@@ -1807,7 +1810,7 @@ for ((i = 0; i < 300; i++)); do
   [ -S "$QEMU_VIRTIOFSD_SOCKET" ] && break
   busybox sleep 0.1
 done
-[ -S "$QEMU_VIRTIOFSD_SOCKET" ] || error "RunCVM: Error: virtiofsd socket $QEMU_VIRTIOFSD_SOCKET not created within 30s (see /run/.virtiofsd.log)"
+[ -S "$QEMU_VIRTIOFSD_SOCKET" ] || error "RunCVM: Error: virtiofsd socket $QEMU_VIRTIOFSD_SOCKET not created within 30s (see /run/.virtiofsd.log)" "$EXIT_VM_FAILURE"
 
 if [[ "$RUNCVM_BREAK" =~ preqemu ]]; then echo "Preparing to run: '$CMD' ${ARGS[@]@Q}"; bash; fi
 
