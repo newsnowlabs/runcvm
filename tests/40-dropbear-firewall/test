@@ -8,6 +8,14 @@ table 'bridge runcvm' in the container drops TCP to that port in every frame bri
 - the peer reaches a port the VM's workload listens on (8080), so the network is working;
 - the peer cannot connect to port 22222 on the VM's address;
 - 'docker exec' into the VM still works.
+
+Then the peer points its neighbour entry for the VM's address at the container interface's own
+MAC. Docker's gratuitous ARP for the container's address can do the same to a host that already
+has an entry for it. Frames addressed to a MAC the container holds reach the container's IP
+stack, which routes them on to the VM:
+
+- the peer still cannot connect to port 22222;
+- the peer still reaches port 8080.
 """
 
 import os
@@ -27,7 +35,8 @@ t.cleanup_network(network)
 
 peer = t.unique("peer")
 t.cleanup_container(peer)
-t.docker("run", "-d", "--name", peer, *t.labels(), "--runtime=runc", "--network", network,
+# NET_ADMIN lets the peer set its own neighbour entries (busybox 'arp -s').
+t.docker("run", "-d", "--name", peer, *t.labels(), "--runtime=runc", "--cap-add=NET_ADMIN", "--network", network,
          "alpine", "sleep", "600", check=True)
 
 
@@ -56,6 +65,24 @@ def run(init):
     results["dropbear-port"] = t.docker("exec", peer, "nc", "-z", "-w", "5", address,
                                         str(SSHD_PORT)).returncode
     results["exec"] = t.docker("exec", name, "echo", "exec-ok").stdout.strip()
+
+    # The routed path: the peer sends to the container interface's own MAC
+    mac = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.MacAddress}}{{end}}",
+                   name).stdout.strip()
+    r = t.docker("exec", peer, "arp", "-s", address, mac)
+    if r.returncode != 0:
+        results["routed-error"] = r.stdout
+        return results
+    try:
+        results["routed-dropbear-port"] = t.docker("exec", peer, "nc", "-z", "-w", "5", address,
+                                                   str(SSHD_PORT)).returncode
+        # The workload's 'nc -l' restarts after each connection, so allow for a refused attempt
+        reply["text"] = ""
+        t.wait_for("%s's workload answering through the container's MAC" % name, LISTEN_TIMEOUT,
+                   workload_answers)
+        results["routed-workload-port"] = reply["text"]
+    finally:
+        t.docker("exec", peer, "arp", "-d", address)
     return results
 
 
@@ -70,5 +97,13 @@ for init, results in zip((False, True), t.parallel(run, (False, True), remove=Tr
     t.check("%s: peer cannot connect to dropbear's port %d (nc exit status non-zero)" % (mode, SSHD_PORT),
             True, results["dropbear-port"] != 0)
     t.check("%s: docker exec works" % mode, "exec-ok", results["exec"])
+    if "routed-error" in results:
+        t.check("%s: peer sets its neighbour entry for the VM's address" % mode, True, False)
+        t.log(results["routed-error"])
+        continue
+    t.check("%s, peer sending to the container's MAC: peer cannot connect to dropbear's port %d" % (mode, SSHD_PORT),
+            True, results["routed-dropbear-port"] != 0)
+    t.check("%s, peer sending to the container's MAC: peer reaches the workload's port 8080" % mode,
+            "open", results["routed-workload-port"])
 
 t.finish()
