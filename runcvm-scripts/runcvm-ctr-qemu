@@ -1362,8 +1362,8 @@ do_networks() {
       HAS_IPV6=1
     fi
 
-    # The VM NIC's MAC, as the entrypoint chose it per interface (the macvlan interface's own MAC
-    # on a macvlan network, else a locally administered 52:54:00 MAC derived from Docker's).
+    # The VM NIC's MAC, as the entrypoint chose it per interface (the container interface's own
+    # MAC, or for a passthru macvlan a locally administered 52:54:00 MAC derived from it).
     mac="$DOCKER_IF_VM_MAC"
 
     if [ "$RUNCVM_QEMU_NET_VHOST" = "1" ]; then
