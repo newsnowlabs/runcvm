@@ -13,42 +13,34 @@
 # - resets terminal readline horizontal scroll
 # - exits with exit code
 
-# Prints PID 1's exit status from the last 'Attempted to kill init! exitcode=0x<wait status>' panic
-# in the kernel log (see runcvm-ctr-qemu). As for a container's process, a process ended by
-# signal N has status 128+N.
-pid1_exit_status() {
-  local line status=""
+# Reads the kernel's panic from the kernel log (see runcvm-ctr-qemu), if there is one, and returns
+# 1 if not. Sets PANIC to the panic's message. If the panic is PID 1's exit ('Attempted to kill
+# init! exitcode=0x<wait status>'), also sets PID1_STATUS to PID 1's exit status: as for a
+# container's process, a process ended by signal N has status 128+N. Any other panic ended the VM
+# before or while the workload ran: for example, the kernel ran out of memory while it booted. A
+# panic stops the kernel, so the log has one panic at most.
+read_kernel_panic() {
+  local line status
 
-  [ -f /.runcvm/state/kernel.log ] || return 1
-  while IFS= read -r line
-  do
-    [[ "$line" =~ "Attempted to kill init! exitcode=0x"([0-9a-fA-F]+) ]] && status=$(( 16#${BASH_REMATCH[1]} ))
-  done </.runcvm/state/kernel.log
-  [ -n "$status" ] || return 1
-
-  if (( (status & 127) == 0 )); then
-    echo $(( (status >> 8) & 255 ))
-  else
-    echo $(( 128 + (status & 127) ))
-  fi
-}
-
-# Prints the message of the first kernel panic in the kernel log that is not PID 1's exit. Such a
-# panic ended the VM before or while the workload ran. For example, the kernel ran out of memory
-# while it booted.
-kernel_panic() {
-  local line
-
+  PANIC=""
+  PID1_STATUS=""
   [ -f /.runcvm/state/kernel.log ] || return 1
   while IFS= read -r line
   do
     line="${line%$'\r'}"
-    if [[ "$line" =~ "Kernel panic - not syncing: "(.*)$ ]] && [[ "${BASH_REMATCH[1]}" != "Attempted to kill init!"* ]]; then
-      echo "${BASH_REMATCH[1]}"
-      return 0
+    [[ "$line" =~ "Kernel panic - not syncing: "(.*)$ ]] || continue
+    PANIC="${BASH_REMATCH[1]}"
+    if [[ "$PANIC" =~ ^"Attempted to kill init! exitcode=0x"([0-9a-fA-F]+) ]]; then
+      status=$(( 16#${BASH_REMATCH[1]} ))
+      if (( (status & 127) == 0 )); then
+        PID1_STATUS=$(( (status >> 8) & 255 ))
+      else
+        PID1_STATUS=$(( 128 + (status & 127) ))
+      fi
     fi
+    break
   done </.runcvm/state/kernel.log
-  return 1
+  [ -n "$PANIC" ]
 }
 
 # The exit status, in order of preference: the one the workload saved in /.runcvm/exitcode; PID 1's,
@@ -59,11 +51,13 @@ if [ -f /.runcvm/exitcode ]; then
 
   # Convert negative codes to positive and ensure in acceptable range (0-255)
   CODE=$(( $CODE & 255 ))
-elif CODE=$(pid1_exit_status); then
-  :
-elif PANIC=$(kernel_panic); then
-  echo "RunCVM: Error: the VM's kernel panicked: $PANIC" >&2
-  CODE=1
+elif read_kernel_panic; then
+  if [ -n "$PID1_STATUS" ]; then
+    CODE=$PID1_STATUS
+  else
+    echo "RunCVM: Error: the VM's kernel panicked: $PANIC" >&2
+    CODE=1
+  fi
 elif [ -n "$1" ]; then
   CODE=$(( ($1+1)/2 ))
 fi
