@@ -43,9 +43,10 @@ read_kernel_panic() {
   [ -n "$PANIC" ]
 }
 
-# The exit status, in order of preference: the one the workload saved in /.runcvm/exitcode; PID 1's,
-# from the kernel log; 1, with an error, after any other kernel panic; or the one the workload gave
-# qemu-exit, which on x86 ends QEMU with status 1+2*<status> ($1).
+# The exit status, in order of preference: the one in /.runcvm/exitcode, which the workload saves,
+# or RunCVM after an error of its own; PID 1's, from the kernel log; EXIT_VM_FAILURE, with an
+# error, after any other kernel panic; or the one the workload gave qemu-exit, which on x86 ends
+# QEMU with status 1+2*<status> ($1).
 if [ -f /.runcvm/exitcode ]; then
   read CODE </.runcvm/exitcode
 
@@ -56,7 +57,7 @@ elif read_kernel_panic; then
     CODE=$PID1_STATUS
   else
     echo "RunCVM: Error: the VM's kernel panicked: $PANIC" >&2
-    CODE=1
+    CODE=$EXIT_VM_FAILURE
   fi
 elif [ -n "$1" ]; then
   CODE=$(( ($1+1)/2 ))

@@ -61,7 +61,7 @@
   existing yet, at /disks and /disks/alias), through a dangling symbolic
   link, or as hard links; two existing disks with one UUID; a new ext4 disk
   with 257 mounts to leave out below its destination, or with 65
-  destinations. Each is rejected, with exit status 1, naming the spec, and
+  destinations. Each is rejected, with exit status 241, naming the spec, and
   the disks' volume holds no new or changed file.
 - An existing disk with changed mounts: created with a volume below it, then
   used without it (an empty directory remains on the disk), then with a
@@ -591,7 +591,7 @@ for (name, setup, script, opts, disks, spec, message), (r, before, after) in zip
         t.check("%s: setup Container/VM exit status" % name, 0, r.returncode)
         t.log("output:\n%s" % r.stdout)
         continue
-    t.check("%s: exit status" % name, 1, r.returncode)
+    t.check("%s: exit status" % name, 241, r.returncode)
     if not t.check("%s: error message" % name, True, ("disk spec '%s' invalid: %s" % (spec or disks, message)) in r.stdout):
         t.log("output:\n%s" % r.stdout)
     t.check("%s: nothing created" % name, before, after)
