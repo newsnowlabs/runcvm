@@ -1658,7 +1658,7 @@ In more detail, the RunCVM runtime `create` process:
    - Set the container env var `RUNCVM_CPUS` to the intended `--cpus` count so it can be passed to the VM
    - Extract and delete all requested tmpfs mounts (these will be independently mounted by the VM).
    - Add a bind mount from `/` to `/vm` that will recursively mount the following preceding mounts:
-      - A bind mount from `/opt/runcvm` on the host to `/opt/runcvm` in the container.
+      - A read-only bind mount from `/opt/runcvm` on the host to `/.runcvm/guest` in the container, inside the tmpfs below.
       - A tmpfs mounted at `/.runcvm`
    - Add a tmpfs at `/run` in the container only.
    - Map all requested bind mounts from their original mountpoint `<mnt>` to `/vm/<mnt>` (except where `<mnt>` is at or below `/disks`).
