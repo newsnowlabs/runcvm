@@ -1723,6 +1723,13 @@ esac
 [ "$HAS_IPV6" = "1" ] || APPEND+=(ipv6.disable=1)
 APPEND+=(panic=-1)
 
+# Unpack the initramfs before the rest of the kernel's start-up, not in parallel with it (the
+# kernel's default from Linux 5.12). In parallel, a kernel with a large initramfs, such as Ubuntu's,
+# can run out of memory while it boots in RunCVM's default 512M, and panic before the workload
+# starts. A kernel older than 5.12 passes the option to init as an environment variable, which does
+# no harm. RUNCVM_KERNEL_APPEND=initramfs_async=1 restores the kernel's default.
+APPEND+=(initramfs_async=0)
+
 # Disable unneeded functionality
 APPEND+=(scsi_mod.scan=none tsc=reliable no_timer_check rcupdate.rcu_expedited=1 i8042.direct=1 i8042.dumbkbd=1 i8042.nopnp=1 i8042.noaux=1 noreplace-smp reboot=k cryptomgr.notests pci=lastbus=0 selinux=0)
 

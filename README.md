@@ -1008,6 +1008,8 @@ Options to append to the VM kernel's command line, separated by spaces, e.g. `--
 
 RunCVM names the kernel's consoles itself (`console=`), and these options follow them, so a `console=` here is the last named, which the kernel makes `/dev/console`. In headless mode, however, where the user's console (`hvc0`) and RunCVM's kernel log (`hvc1`) are both virtio console ports, the kernel uses only the first of those named, the kernel log, so `console=hvc0` here does not show the kernel's messages on the user's console. Use [`RUNCVM_KERNEL_DEBUG=1`](#runcvm_kernel_debug) for that.
 
+RunCVM also gives the kernel `initramfs_async=0`, so that the kernel unpacks its initramfs before the rest of its start-up. In parallel, a kernel with a large initramfs can run out of memory while it boots, and panic. `RUNCVM_KERNEL_APPEND=initramfs_async=1` restores the kernel's default.
+
 ### RUNCVM_KERNEL_MODULES
 
 **`RUNCVM_KERNEL_MODULES=<module>[,<module>...]`**
