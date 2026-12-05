@@ -96,6 +96,16 @@ if [[ "$RUNCVM_BREAK" =~ prenet ]]; then bash; fi
 
 # SAVE NETWORKING CONFIG AND CONFIGURE BRIDGES
 
+# An interface attached to a bridge named br-<interface>, as the set-up below arranges, shows that
+# an earlier run of the Container/VM set the network namespace up, and that the engine started the
+# container again without a new network namespace, as Podman before 5.1 does for a restart policy.
+# The earlier run removed the container's addresses from its interfaces for the VM, so the set-up
+# below cannot run again.
+if ip -json link show | jq -e 'any(.[]; .master != null and .master == "br-" + .ifname)' >/dev/null; then
+  echo "RunCVM: Error: the container's network namespace holds an earlier run's network set-up; RunCVM needs a new network namespace each time the Container/VM starts (for restart policies, Podman 5.1 or later)" >&2
+  exit $EXIT_CONFIG_ERROR
+fi
+
 # Identify default gateway device and IP address. '|| true' keeps 'bash -e' from exiting silently
 # when there is no default route, so that the check below can explain it.
 read -r DOCKER_GW_IF DOCKER_GW_IF_IP < \

@@ -258,6 +258,7 @@ To run a Container/VM, use `podman run --runtime=runcvm`. The installer register
 These limits apply under Podman:
 - **Runtime selection through Podman's Docker-compatible API.** Podman's Docker-compatible API ignores the runtime that a client names. Thus `docker compose` and other Docker clients that connect to Podman's socket run every container with Podman's default runtime, not with RunCVM. This applies to `podman compose` when it runs Docker Compose. Use `podman run --runtime=runcvm` or `podman create --runtime=runcvm`.
 - **Stop signals on hosts with AppArmor.** On some hosts, `podman stop` cannot send a stop signal other than SIGTERM, SIGINT or SIGQUIT. See [Registering the runtime by hand](#registering-the-runtime-by-hand).
+- **Restart policies before Podman 5.1.** If a restart policy (e.g. `--restart=on-failure`) restarts a Container/VM, Podman before 5.1 keeps the container's network namespace. RunCVM needs a new network namespace each time the Container/VM starts. Thus the restarted Container/VM exits with status 241 and the error "the container's network namespace holds an earlier run's network set-up". Podman 5.1 and later give the container a new network namespace. Restart policies then work. `podman restart` works in all versions.
 - **Features not tested under Podman.** IPv6, and Container/VMs with more than one network, are tested only under Docker.
 
 ## Installation
