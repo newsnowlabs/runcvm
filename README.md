@@ -250,8 +250,11 @@ Experimental arm64 support is periodically tested with KVM on AWS Graviton insta
 RunCVM supports rootful Podman only. Rootless Podman is not supported.
 
 The integration tests are run with rootful Podman, running Ubuntu 24.04 LTS, on x86-64 hosts with KVM and on arm64 AWS Graviton bare-metal hosts with KVM. These Podman versions are tested:
-- 4.9.3, from Ubuntu's `podman` package;
-- 5.8 and 6.2, as static builds.
+- on each pull request without the label `ci:-podman`, 5.8, as a static build;
+- 4.9.3, from Ubuntu's `podman` package, which Ubuntu 24.04 LTS packages;
+- 5.4, 5.7 and 6.2, as static builds. Debian 13 packages 5.4. Ubuntu 26.04 LTS packages 5.7.
+
+The tests run under every version in each nightly run.
 
 To run a Container/VM, use `podman run --runtime=runcvm`. The installer registers RunCVM with Podman. See [Registering the runtime by hand](#registering-the-runtime-by-hand).
 

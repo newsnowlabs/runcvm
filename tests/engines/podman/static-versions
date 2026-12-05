@@ -1,7 +1,19 @@
 # Static Podman builds that the integration tests run with, beside the host's own Podman (see
-# install-static). Each line gives a version, an architecture and the SHA-256 hash of the
-# archive podman-linux-<arch>.tar.gz that https://github.com/mgoltzsche/podman-static publishes
-# for the version (release v<version>).
+# install-static). Each line gives a version, an architecture, the SHA-256 hash of the archive
+# podman-linux-<arch>.tar.gz that https://github.com/mgoltzsche/podman-static publishes for the
+# version (release v<version>), and the version's set:
+#
+#   pr       the Podman that CI runs a pull request's tests under, unless the pull request has
+#            the label ci:-podman: the newest Podman that a released distribution packages
+#   nightly  the other versions that CI's nightly run tests: the versions that other current
+#            stable distribution releases package, and the newest upstream release
+#
+# The versions and the distribution releases that package them:
+#   5.4.2   Debian 13
+#   5.7.0   Ubuntu 26.04 LTS
+#   5.8.x   Ubuntu 26.10, Debian testing
+#   6.x     upstream
+# Ubuntu 24.04 LTS's 4.9.3 is the CI hosts' own Podman, from Ubuntu's podman package.
 #
 # install-static installs an archive only if its hash matches the hash here. To add or update a
 # version, download its archive and the archive's signature (podman-linux-<arch>.tar.gz.asc)
@@ -11,10 +23,15 @@
 #   gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 0CCF102C4F95D89E583FF1D4F8B5AF50344BB503
 #   gpg --batch --verify podman-linux-<arch>.tar.gz.asc podman-linux-<arch>.tar.gz
 #
-# Then record the archive's hash (sha256sum podman-linux-<arch>.tar.gz) here.
+# Then record the archive's hash (sha256sum podman-linux-<arch>.tar.gz) here, with the version's
+# set, pr or nightly.
 #
-# version  arch   sha256
-5.8.10     amd64  9e7f117bb301aeab4f930935d4f3ae1b04243f449d83265fb635e5b103c23a80
-5.8.10     arm64  d33a039d144a03a0c67aee52ee68ea3044959ff5e47b4e0a080ebb812ddf4ae5
-6.2.0      amd64  981bcee9ff6a07b3a3e22b9ea98c9aa10bcf67bac2abdc3049595267122378be
-6.2.0      arm64  b1bcc37efd6a430dbe5448f07d99544dad435f361bdbab80418a571b5c2d7af1
+# version  arch   sha256                                                            set
+5.4.2      amd64  3c6f75a3dbbba9126ce98012b0b33b5b0d3c4509c9c44ae7c9ec9a3da2ecd433  nightly
+5.4.2      arm64  0e49584e0275f854d5dcbc60f836b23e626fee279ce2dc545f76c9abd26fd5d0  nightly
+5.7.0      amd64  f4e21c1d4e4678bb2005a6be0904b242ea3cdd3dd98a39f0df66e46089bc3260  nightly
+5.7.0      arm64  d9259c4fc93e32aa96f20ddfefdb053f09e448393abd2da2e8763e6a1e4bfe0c  nightly
+5.8.10     amd64  9e7f117bb301aeab4f930935d4f3ae1b04243f449d83265fb635e5b103c23a80  pr
+5.8.10     arm64  d33a039d144a03a0c67aee52ee68ea3044959ff5e47b4e0a080ebb812ddf4ae5  pr
+6.2.0      amd64  981bcee9ff6a07b3a3e22b9ea98c9aa10bcf67bac2abdc3049595267122378be  nightly
+6.2.0      arm64  b1bcc37efd6a430dbe5448f07d99544dad435f361bdbab80418a571b5c2d7af1  nightly
