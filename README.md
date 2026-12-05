@@ -242,7 +242,7 @@ RunCVM comes packaged with all binaries and libraries it needs to run (including
 RunCVM's CI runs the integration tests with KVM on hosts running Ubuntu 24.04 LTS (Noble Numbat), with Docker's own packages (Docker Engine):
 
 - x86-64: on GitHub's runners, which provide nested KVM, for each pull request and nightly.
-- arm64: on AWS Graviton bare-metal hosts, for pull requests labelled `ci:arm64` and nightly. CI also builds RunCVM on GitHub's arm64 runners and runs it there: under KVM, the same tests; without KVM, a smoke test under software emulation.
+- arm64: on AWS Graviton bare-metal hosts, for each pull request and nightly. CI also builds RunCVM on GitHub's arm64 runners. These runners have no KVM, so CI runs only a smoke test there, under software emulation.
 
 RunCVM is also tested periodically on Macs with Apple M3 or later chips, in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
 
@@ -378,6 +378,8 @@ SG=$(aws ec2 create-security-group --group-name runcvm-test --description runcvm
 aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 22 --cidr $(curl -s https://checkip.amazonaws.com)/32
 ```
 
+On arm64, use a Graviton bare-metal instance, such as `c6g.metal` or `c7g.metal`. Graviton instances do not support nested virtualisation.
+
 Launch an Ubuntu 24.04 LTS instance with nested virtualisation enabled, and a user-data script that installs Docker and RunCVM:
 
 ```console
@@ -390,6 +392,8 @@ EOF
 
 ID=$(aws ec2 run-instances --image-id resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --instance-type m8i.large --cpu-options "NestedVirtualization=enabled" --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=50,VolumeType=gp3}' --user-data file:///tmp/user-data.sh --key-name runcvm-test --security-group-ids $SG --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=runcvm-test}]' --query 'Instances[0].InstanceId' --output text)
 ```
+
+For a Graviton bare-metal instance, replace `amd64` with `arm64` in the image's path, replace the instance type, and remove `--cpu-options`.
 
 This launches the instance into the region's default VPC, whose subnets give instances a public IP address. In an account without a default VPC, or to use another subnet, add `--subnet-id <subnet>` and `--associate-public-ip-address` (and create the security group in that subnet's VPC with `--vpc-id`).
 
@@ -482,7 +486,7 @@ RunCVM aims to support each distribution's latest release and one or two before 
 | Fedora | 44 and 45: `fedora:44`, `fedora:45` | `fedora` | Fedora 45 | 7.3 | xz | all, once `kmod` is installed |
 | openSUSE Leap, openSUSE Tumbleweed | Leap 16.0 and 16.1: `opensuse/leap:16.0`, `opensuse/leap:16.1`; Tumbleweed, a rolling release: `opensuse/tumbleweed` | `opensuse` | openSUSE Leap 16.1 | 6.12 | xz (recompressed from openSUSE's zstd) | all, once `kmod` is installed |
 | Alpine Linux | 3.22, 3.23 and 3.24: `alpine:3.22`, `alpine:3.23`, `alpine:3.24` | `alpine` | Alpine Linux 3.24 (`linux-virt`) | 6.18 | gzip | all |
-| OpenWrt | 25.12.6, imported from OpenWrt's x86 rootfs, as OpenWrt publishes no container image | `openwrt` | Alpine Linux 3.24 (`linux-virt`) | 6.18 | none | all |
+| OpenWrt | 25.12.6, imported from OpenWrt's x86 rootfs, as OpenWrt publishes no container image; tested on x86-64 hosts only | `openwrt` | Alpine Linux 3.24 (`linux-virt`) | 6.18 | none | all |
 
 Each kernel comes from the release in the "Kernel built from" column, which stays fixed for a given RunCVM version: its series (as shown) does not change, and each build of RunCVM takes that release's newest kernel update (e.g. Debian 13's newest 6.12 kernel).
 
@@ -784,7 +788,7 @@ docker run --runtime=runcvm --mount=type=volume,src=mydocker1,dst=/var/lib/docke
 
 A Container/VM gives Docker a VM of its own, which makes it a disposable sandbox for testing, experimenting with or developing container runtimes: a broken runtime, kernel module or daemon configuration affects only that VM, not the host.
 
-This example builds an Ubuntu image running systemd and Docker, with three more runtimes installed: RunCVM itself, [gVisor](https://gvisor.dev/) and [Sysbox](https://github.com/nestybox/sysbox). It launches the image as a Container/VM and, inside it, runs a container with each runtime: under gVisor, the `hello-world` image; and under Sysbox and under RunCVM, an Alpine container that itself runs Docker, which runs `hello-world`. RunCVM inside RunCVM needs a host with nested virtualisation (on AMD hosts, replace `kvm_intel` with `kvm_amd`).
+This example builds an Ubuntu image running systemd and Docker, with three more runtimes installed: RunCVM itself, [gVisor](https://gvisor.dev/) and [Sysbox](https://github.com/nestybox/sysbox). It launches the image as a Container/VM and, inside it, runs a container with each runtime: under gVisor, the `hello-world` image; and under Sysbox and under RunCVM, an Alpine container that itself runs Docker, which runs `hello-world`. RunCVM inside RunCVM needs a host with nested virtualisation (on AMD hosts, replace `kvm_intel` with `kvm_amd`). The example installs amd64 packages of gVisor and Sysbox, so it runs on x86-64 hosts only.
 
 ```console
 cat <<EOF | docker build --tag=ubuntu-docker-runtimes -
@@ -846,7 +850,7 @@ docker run -d --runtime=runcvm -m 2g --name=vnc -p 5900:5900 ubuntu-x
 
 ### OpenWrt
 
-Launch [OpenWrt](https://openwrt.org/), with a port forward to its LuCI web UI on port 10080:
+Launch [OpenWrt](https://openwrt.org/), with a port forward to its LuCI web UI on port 10080. This example imports OpenWrt's x86 rootfs, so it runs on x86-64 hosts only:
 
 ```console
 docker import --change='ENTRYPOINT ["/sbin/init"]' https://downloads.openwrt.org/releases/25.12.6/targets/x86/generic/openwrt-25.12.6-x86-generic-rootfs.tar.gz openwrt-25.12.6 && \
