@@ -12,7 +12,8 @@
 - 'docker exec' works straight after 'docker run -d' and 'docker restart', with and without
   --init: it waits until the VM's dropbear listens.
 - Restart policies act on the Container/VM's exit status: here, its
-  entrypoint's, as the VM's PID 1.
+  entrypoint's, as the VM's PID 1. Under Podman before 5.1, a restart
+  policy's restart keeps the network namespace, and RunCVM exits 241.
 
 The expected values describe current behaviour. A change to it must update
 them deliberately.
@@ -131,7 +132,29 @@ def case_restart_policy():
 
     t.wait_for("%s to exhaust its restarts" % name, BOOT_TIMEOUT * 3,
                lambda: state()[:2] == ["2", "exited"], interval=2)
+    if not new_netns_on_restart():
+        # The restarts reuse the first run's network namespace, which RunCVM refuses (see the
+        # README's "Podman support")
+        logs = t.docker("logs", name)
+        return [("--restart=on-failure:2, Podman before 5.1: restarted twice, exit status 241",
+                 ["2", "exited", "241"], state()),
+                ("--restart=on-failure:2, Podman before 5.1: the error names the earlier run's set-up", True,
+                 "holds an earlier run's network set-up" in (logs.stdout or "") + (logs.stderr or ""))]
     return [("--restart=on-failure:2: restarted twice, exit status 1", ["2", "exited", "1"], state())]
+
+
+def new_netns_on_restart():
+    """Whether a restart policy's restart gives the container a new network namespace: under
+    Docker, and Podman 5.1 or later."""
+    if t.ENGINE != "podman":
+        return True
+    version = t.docker("info", "--format", "{{.Version.Version}}").stdout.strip()
+    try:
+        major, minor = (int(n) for n in version.split(".")[:2])
+    except ValueError:
+        t.log_detail("cannot read Podman's version from %r; taking it as 5.1 or later" % version)
+        return True
+    return (major, minor) >= (5, 1)
 
 
 CASES = [case_rm, case_running, lambda: case_restart(False), lambda: case_restart(True), case_restart_policy]

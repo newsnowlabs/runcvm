@@ -31,8 +31,8 @@ arm64 tests on a `.metal` host that it launches for the run and terminates after
 The AWS job runs at these times:
 
 - Nightly, on `main`: every tier.
-- On pull requests labelled `ci:arm64`: the core tier. If the pull request also has `ci:extended`
-  or `ci:all`, the job runs that tier.
+- On pull requests: the core tier. If the pull request has `ci:extended` or `ci:all`, the job
+  runs that tier. A pull request with `ci:-arm64` does not run the job.
 - By hand from the Actions tab, on any branch: set the `hosts` input to `AWS` or `GH and AWS`.
 
 The job does not run for pull requests from forks. GitHub gives them no OIDC token.
@@ -40,11 +40,11 @@ The job does not run for pull requests from forks. GitHub gives them no OIDC tok
 The tests run under each engine in turn, on the same host, as for `ci.yml`'s tests:
 
 - Docker: every run.
-- Ubuntu's Podman: nightly, with `ci:podman` or `ci:podman:all` as well as `ci:arm64`, or by
-  hand with the `podman` input `system` or `all`.
+- Ubuntu's Podman: nightly, on pull requests without `ci:-podman`, or by hand with the `podman`
+  input `system` or `all`.
 - Each static Podman build pinned in `tests/engines/podman/static-versions`: in Saturday's (UTC)
-  nightly run, with `ci:podman:all` as well as `ci:arm64`, or by hand with the `podman` input
-  `all`.
+  nightly run, on pull requests with `ci:podman:all` and without `ci:-podman`, or by hand with
+  the `podman` input `all`.
 
 `launch`'s setting `PODMAN` (`none`, `system` or `all`) selects the Podman that the host
 installs. The results of each engine are in `results/<engine>`, and the job summary has a
@@ -256,14 +256,14 @@ aws iam attach-role-policy --role-name runcvm-ci-gha \
   --policy-arn arn:aws:iam::ACCOUNT_ID:policy/runcvm-ci
 ```
 
-Then give the workflow the role's ARN as a repository secret, and create the label. The ARN
-grants nothing by itself, but it holds the account id, which the public workflow log would
-show if the ARN were a variable; a secret is masked there. `gh secret set` asks for the value,
-keeping it out of the shell's history:
+Then give the workflow the role's ARN as a repository secret. The ARN grants nothing by
+itself, but it holds the account id, which the public workflow log would show if the ARN were
+a variable; a secret is masked there. `gh secret set` asks for the value, keeping it out of the
+shell's history. Also create the label `ci:-arm64`, which turns the job off for a pull request:
 
 ```bash
 gh secret set AWS_ARM64_METAL_ROLE --repo newsnowlabs/runcvm   # arn:aws:iam::ACCOUNT_ID:role/runcvm-ci-gha
-gh label create ci:arm64 --repo newsnowlabs/runcvm --description "Run the arm64 tests on an AWS Graviton bare-metal host"
+gh label create ci:-arm64 --repo newsnowlabs/runcvm --description "Run no arm64 tests (AWS host or GH arm64 runner)"
 ```
 
 ## Running by hand

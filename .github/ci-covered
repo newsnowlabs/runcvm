@@ -14,7 +14,8 @@
 #   BASE_SHA    the base branch's commit
 #   TESTS       this run's tests/run arguments (e.g. "--tier core")
 #   ENGINES     this run's engines, as a JSON list (e.g. ["docker","podman"])
-#   AWS         "true" if this run would run the AWS job (the pull request is labelled ci:arm64)
+#   AWS         "true" if this run would run the AWS job (the pull request has no ci:-arm64 label
+#               and is not from a fork)
 #
 # Earlier runs count only if the head commit contains the base branch's commit: a pull request's
 # run tests the head merged into the base, and a run by hand (workflow_dispatch) tests the head

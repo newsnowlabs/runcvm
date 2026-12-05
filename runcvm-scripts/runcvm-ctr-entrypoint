@@ -96,6 +96,16 @@ if [[ "$RUNCVM_BREAK" =~ prenet ]]; then bash; fi
 
 # SAVE NETWORKING CONFIG AND CONFIGURE BRIDGES
 
+# An interface attached to a bridge named br-<interface>, as the set-up below arranges, shows that
+# an earlier run of the Container/VM set the network namespace up, and that the engine started the
+# container again without a new network namespace, as Podman before 5.1 does for a restart policy.
+# The earlier run removed the container's addresses from its interfaces for the VM, so the set-up
+# below cannot run again.
+if ip -json link show | jq -e 'any(.[]; .master != null and .master == "br-" + .ifname)' >/dev/null; then
+  echo "RunCVM: Error: the container's network namespace holds an earlier run's network set-up; RunCVM needs a new network namespace each time the Container/VM starts (for restart policies, Podman 5.1 or later)" >&2
+  exit $EXIT_CONFIG_ERROR
+fi
+
 # Identify default gateway device and IP address. '|| true' keeps 'bash -e' from exiting silently
 # when there is no default route, so that the check below can explain it.
 read -r DOCKER_GW_IF DOCKER_GW_IF_IP < \
@@ -113,7 +123,7 @@ fi
 
 if [ -z "$DOCKER_SVC_IF" ]; then
   echo "RunCVM: Error: the container has no network interface (as with --network=none); a RunCVM Container/VM needs a network, over which 'docker exec' reaches the VM" >&2
-  exit 1
+  exit $EXIT_CONFIG_ERROR
 fi
 
 # Identify IPv6 default gateway device and IP address, if any.
@@ -133,7 +143,7 @@ for var in RUNCVM_DNS_IP RUNCVM_BRIDGE_IP; do
   if [ "${!var}" = "$DOCKER_GW_IF_IP" ] \
     || ip -4 -json addr show | jq -e --arg ip "${!var}" 'any(.[].addr_info[]?; .local == $ip)' >/dev/null; then
     echo "RunCVM: Error: $var '${!var}' is one of the container's own addresses or its gateway's; choose another address, e.g. in 169.254.0.0/16" >&2
-    exit 1
+    exit $EXIT_CONFIG_ERROR
   fi
 done
 
@@ -182,7 +192,7 @@ do
 
   if [ "$DOCKER_IF_DRIVER" = "ipvlan" ]; then
     echo "RunCVM: Error: interface '$if' is an ipvlan device (mode ${DOCKER_IF_DRIVER_MODE:-l2}): the kernel does not allow an ipvlan device as a bridge port, so RunCVM cannot bridge it to the VM. ipvlan needs ports-only mode, which is planned for a later release; use a macvlan or bridge network instead." >&2
-    exit 1
+    exit $EXIT_CONFIG_ERROR
   fi
 
   # The MAC the VM's NIC uses. On a macvlan network (except passthru mode, which already hands the
@@ -434,7 +444,7 @@ table arp runcvm {
 _EOF_
 then
   echo "RunCVM: Error: could not install RunCVM's firewall rules in the container (nft's error is above); RunCVM needs nf_tables with bridge, ARP and NAT support in the host's kernel (and nft_meta_bridge, where the kernel builds it as a module)" >&2
-  exit 1
+  exit $EXIT_CONFIG_ERROR
 fi
 
 # LAUNCH DNSMASQ

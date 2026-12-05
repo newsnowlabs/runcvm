@@ -13,20 +13,24 @@
 # - Draft pull requests run nothing; marking one ready for review runs CI, except the GH jobs or
 #   the AWS job where earlier runs on the pull request's head commit (e.g. by hand, while it was
 #   a draft) passed them: see the engines job.
+# - A pull request's run, by default, runs the core tier:
+#   - on amd64, in the GH test jobs, under Docker and under the runner's rootful Podman
+#     (tests/run --engine podman);
+#   - on arm64, in the AWS job, under Docker and Podman;
+#   - on arm64, in the GH arm64 job, under Docker alone.
+#   A pull request from a fork does not run the AWS job, because GitHub gives it no OIDC token.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
 #   - ci:extended  runs the extended tier (tests/run --tier extended) in place of the core tier.
 #   - ci:all       runs every tier (tests/run --tier all); it takes precedence over ci:extended.
-#   - ci:podman    also runs the same tests under the runner's rootful Podman (tests/run
-#                  --engine podman), as a second set of shards alongside Docker's.
-#   - ci:podman:all  also runs them under the runner's Podman and under each static Podman
-#                  build pinned in tests/engines/podman/static-versions, each as a set of shards.
-#   - ci:arm64     also runs the tests on the AWS host (the AWS job), when added and at each
-#                  push while present; not for pull requests from forks, which GitHub gives no
-#                  OIDC token. ci:podman and ci:podman:all select its engines too.
-#   Adding ci:extended, ci:all, ci:podman or ci:podman:all runs the GH integration tests; adding
-#   ci:arm64 runs the AWS job; adding any ci: label but ci:skip also runs the GH arm64 job. Other
-#   labels run nothing.
+#   - ci:podman:all  also runs the tests under each static Podman build pinned in
+#                  tests/engines/podman/static-versions, on amd64 and on arm64.
+#   - ci:-podman   runs the tests under Docker alone; it takes precedence over ci:podman:all.
+#   - ci:-amd64    runs no GH amd64 job (selftest, build or test).
+#   - ci:-arm64    runs neither the AWS job nor the GH arm64 job.
+#   Adding ci:extended, ci:all or ci:podman:all, or removing ci:skip or ci:-podman, runs the jobs
+#   that the labels then select. Removing ci:-amd64 runs the GH amd64 jobs, and removing
+#   ci:-arm64 the arm64 jobs. Other label changes run nothing.
 # - Nightly, on main, the GH jobs and the AWS job: every tier, under Docker and under the
 #   runner's Podman, and on Saturdays (UTC) under each static Podman build too, with a build that
 #   uses no
@@ -124,10 +128,10 @@ env:
 jobs:
   selftest:
     name: GH · selftest
-    # Pull requests: not drafts, nor with ci:skip; and not for label changes, except removing
-    # ci:skip, since labels select the integration tests' tier, which selftest does not use. Not
-    # when earlier runs passed the GH jobs (see the engines job); !cancelled() lets it run when
-    # the engines job is skipped.
+    # Pull requests: not drafts, nor with ci:skip or ci:-amd64; and not for label changes, except
+    # removing ci:skip or ci:-amd64, since labels select the integration tests' tier and engines,
+    # which selftest does not use. Not when earlier runs passed the GH jobs (see the engines job);
+    # !cancelled() lets it run when the engines job is skipped.
     needs: engines
     if: >-
       needs.engines.outputs.covered != 'true' && !cancelled() &&
@@ -135,8 +139,10 @@ jobs:
       (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
+        !contains(github.event.pull_request.labels.*.name, 'ci:-amd64') &&
         github.event.action != 'labeled' &&
-        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
+        (github.event.action != 'unlabeled' ||
+          github.event.label.name == 'ci:skip' || github.event.label.name == 'ci:-amd64')
       ))
     concurrency:
       group: ci-selftest-${{ github.ref }}
@@ -218,27 +224,32 @@ jobs:
 
   # The engines that the test job runs the tests under, as a JSON list for its matrix:
   # - docker, always;
-  # - podman (the runner's Podman): nightly, with ci:podman or ci:podman:all, or by hand with the
-  #   podman input system or all;
+  # - podman (the runner's Podman): nightly, on pull requests without ci:-podman, or by hand with
+  #   the podman input system or all;
   # - podman-<version> for each static Podman build in tests/engines/podman/static-versions: on
-  #   Saturday's (UTC) nightly run, with ci:podman:all, or by hand with the podman input all.
+  #   Saturday's (UTC) nightly run, on pull requests with ci:podman:all and without ci:-podman, or
+  #   by hand with the podman input all.
   # When a pull request is marked ready for review, it also finds whether earlier runs on the pull
   # request's head commit (e.g. by hand, while it was a draft) passed the GH jobs this run would
   # run, and the AWS job (.github/ci-covered); each that they did is skipped.
   engines:
     name: GH · amd64 · engines
-    # By hand: unless the hosts input is AWS alone. Pull requests: not drafts, nor with ci:skip;
-    # for label changes, only adding ci:extended, ci:all, ci:podman or ci:podman:all, or removing
-    # ci:skip. The build and test jobs need this one, so they run or are skipped with it.
+    # By hand: unless the hosts input is AWS alone. Pull requests: not drafts, nor with ci:skip
+    # or ci:-amd64; for label changes, only adding ci:extended, ci:all or ci:podman:all, or
+    # removing ci:skip, ci:-podman or ci:-amd64. The build and test jobs need this one, so they
+    # run or are skipped with it. The AWS job needs it too, but runs where it is skipped.
     if: >-
       (github.event_name != 'workflow_dispatch' || inputs.hosts != 'AWS') &&
       (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
+        !contains(github.event.pull_request.labels.*.name, 'ci:-amd64') &&
         (github.event.action != 'labeled' ||
           github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all' ||
-          github.event.label.name == 'ci:podman' || github.event.label.name == 'ci:podman:all') &&
-        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
+          (github.event.label.name == 'ci:podman:all' &&
+            !contains(github.event.pull_request.labels.*.name, 'ci:-podman'))) &&
+        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip' ||
+          github.event.label.name == 'ci:-podman' || github.event.label.name == 'ci:-amd64')
       ))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -252,16 +263,16 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PODMAN_INPUT: ${{ inputs.podman }}
-          LABEL_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman') }}
+          LABEL_NO_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:-podman') }}
           LABEL_PODMAN_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman:all') }}
         run: |
           system='' static=''
-          if [ "$EVENT" = schedule ] || [ "$LABEL_PODMAN" = true ] || [ "$LABEL_PODMAN_ALL" = true ] ||
-             [ "$PODMAN_INPUT" = system ] || [ "$PODMAN_INPUT" = all ]; then
+          if [ "$EVENT" = schedule ] || [ "$PODMAN_INPUT" = system ] || [ "$PODMAN_INPUT" = all ] ||
+             { [ "$EVENT" = pull_request ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
             system=1
           fi
-          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$LABEL_PODMAN_ALL" = true ] ||
-             [ "$PODMAN_INPUT" = all ]; then
+          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$PODMAN_INPUT" = all ] ||
+             { [ "$EVENT" = pull_request ] && [ "$LABEL_PODMAN_ALL" = true ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
             static=1
           fi
           engines=(docker)
@@ -284,7 +295,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           ENGINES: ${{ steps.list.outputs.list }}
-          AWS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:arm64') }}
+          AWS: >-
+            ${{ !contains(github.event.pull_request.labels.*.name, 'ci:-arm64') &&
+                github.event.pull_request.head.repo.full_name == github.repository }}
         run: .github/ci-covered >>"$GITHUB_OUTPUT"
 
   test:
@@ -334,6 +347,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          # udevadm trigger returns before udev applies the rule: wait for it, for up to 10 seconds.
+          tries=0
+          until { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || [ $tries -ge 20 ]; do
+            sleep 0.5
+            tries=$((tries + 1))
+          done
           ls -l /dev/kvm
           [ -r /dev/kvm ] && [ -w /dev/kvm ]
 
@@ -419,9 +438,10 @@ jobs:
   arm64:
     # One job runs every test selected, so its shard is 1/1.
     name: GH · arm64 · docker · 1/1
-    # Pull requests: as the engines job, and also for adding any other ci: label but ci:skip. Not
-    # when earlier runs passed the GH jobs (see the engines job); !cancelled() lets it run when
-    # the engines job is skipped.
+    # Pull requests: not drafts, nor with ci:skip or ci:-arm64; for label changes, only adding
+    # ci:extended or ci:all, or removing ci:skip or ci:-arm64 (it runs Docker alone, so the
+    # Podman labels do not concern it). Not when earlier runs passed the GH jobs (see the engines
+    # job); !cancelled() lets it run when the engines job is skipped.
     needs: engines
     if: >-
       needs.engines.outputs.covered != 'true' && !cancelled() &&
@@ -429,9 +449,11 @@ jobs:
       (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
         !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
+        !contains(github.event.pull_request.labels.*.name, 'ci:-arm64') &&
         (github.event.action != 'labeled' ||
-          (startsWith(github.event.label.name, 'ci:') && github.event.label.name != 'ci:skip')) &&
-        (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip')
+          github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all') &&
+        (github.event.action != 'unlabeled' ||
+          github.event.label.name == 'ci:skip' || github.event.label.name == 'ci:-arm64')
       ))
     concurrency:
       group: ci-arm64-${{ github.ref }}
@@ -465,10 +487,16 @@ jobs:
           uname -a; nproc; free -m; df -h / | tail -1
           lsmod | grep -E '^(kvm|br_netfilter)' || true
           docker version --format 'Docker: client {{.Client.Version}}, server {{.Server.Version}}'
+          # Not expected to run on GitHub's arm64 runners, which have no /dev/kvm.
           if [ -e /dev/kvm ]; then
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
             sudo udevadm control --reload-rules
             sudo udevadm trigger --name-match=kvm
+            tries=0
+            until { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || [ $tries -ge 20 ]; do
+              sleep 0.5
+              tries=$((tries + 1))
+            done
             ls -l /dev/kvm
             [ -r /dev/kvm ] && [ -w /dev/kvm ]
             echo "kvm=true" >>"$GITHUB_OUTPUT"
@@ -544,10 +572,10 @@ jobs:
   aws:
     # The engines that the labels or inputs select, each in 8 shards at once on the one host.
     name: AWS · arm64 · all · 1–8/8
-    # Nightly; by hand, where the hosts input includes AWS; pull requests labelled ci:arm64, not
-    # drafts, nor with ci:skip, nor from forks; for label changes, only adding ci:arm64 or
-    # removing ci:skip. Not when earlier runs passed this job (see the engines job); !cancelled()
-    # lets it run when the engines job is skipped.
+    # Nightly; by hand, where the hosts input includes AWS; pull requests, not drafts, nor with
+    # ci:skip or ci:-arm64, nor from forks; for label changes, only adding ci:extended, ci:all or
+    # ci:podman:all, or removing ci:skip, ci:-podman or ci:-arm64. Not when earlier runs passed
+    # this job (see the engines job); !cancelled() lets it run when the engines job is skipped.
     needs: engines
     if: >-
       github.repository == 'newsnowlabs/runcvm' &&
@@ -555,12 +583,16 @@ jobs:
         github.event_name == 'schedule' ||
         (github.event_name == 'workflow_dispatch' && inputs.hosts != 'GH') ||
         (github.event_name == 'pull_request' &&
-          contains(github.event.pull_request.labels.*.name, 'ci:arm64') &&
           !github.event.pull_request.draft &&
           !contains(github.event.pull_request.labels.*.name, 'ci:skip') &&
+          !contains(github.event.pull_request.labels.*.name, 'ci:-arm64') &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          (github.event.action != 'labeled' || github.event.label.name == 'ci:arm64') &&
-          (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip'))
+          (github.event.action != 'labeled' ||
+            github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all' ||
+            (github.event.label.name == 'ci:podman:all' &&
+              !contains(github.event.pull_request.labels.*.name, 'ci:-podman'))) &&
+          (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip' ||
+            github.event.label.name == 'ci:-podman' || github.event.label.name == 'ci:-arm64'))
       )
     # The AWS role is assumed by OpenID Connect, which needs the job's ID token.
     permissions:
@@ -597,15 +629,16 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PODMAN_INPUT: ${{ inputs.podman }}
-          LABEL_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman') }}
+          LABEL_NO_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:-podman') }}
           LABEL_PODMAN_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman:all') }}
         run: |
           podman=none
-          if [ "$EVENT" = schedule ] || [ "$LABEL_PODMAN" = true ] || [ "$PODMAN_INPUT" = system ]; then
+          if [ "$EVENT" = schedule ] || [ "$PODMAN_INPUT" = system ] ||
+             { [ "$EVENT" = pull_request ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
             podman=system
           fi
-          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$LABEL_PODMAN_ALL" = true ] ||
-             [ "$PODMAN_INPUT" = all ]; then
+          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$PODMAN_INPUT" = all ] ||
+             { [ "$EVENT" = pull_request ] && [ "$LABEL_PODMAN_ALL" = true ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
             podman=all
           fi
           engines=docker
