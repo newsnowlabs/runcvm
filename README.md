@@ -27,6 +27,12 @@ Install RunCVM, on an x86-64 or arm64 Linux host with Docker and KVM (see [Syste
 curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo sh
 ```
 
+On an arm64 host, install the most recent v2.0.0 pre-release instead. The latest stable release, v1.8.0, has no arm64 image:
+
+```sh
+curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh
+```
+
 Launch a Container/VM, and see that it boots a kernel of its own, whatever the host's, with the CPUs and memory given by `--cpus` and `--memory`:
 
 ```console
@@ -226,7 +232,7 @@ Under way:
 
 RunCVM should run on any amd64 (x86_64) or arm64 (aarch64) hardware (or VM) running Linux Kernel >= 5.10, and that supports [KVM](https://www.linux-kvm.org/page/Main_Page) and [Docker](https://docker.com). So if your host can already run [KVM](https://www.linux-kvm.org/page/Main_Page) VMs and [Docker](https://docker.com) then it should run RunCVM. It is highly portable among Linux distributions and development platforms providing KVM, and can even be installed on [GitHub Codespaces](https://github.com/features/codespaces).
 
-Releases from v2.0.0 onwards, and their pre-releases, publish images for both amd64 and arm64. The installer installs the image for the host's architecture. The image tag `next` is always the most recent pre-release: to install it, pass the installer `REPO=newsnowlabs/runcvm:next` (see [Installation](#installation)). To move to a newer pre-release, run the installer again with `--pull`, which pulls `next` afresh rather than reinstalling the copy already on the host: `curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh -s -- --pull`. Each pre-release also has a tag of its own, `v2.0.0-pre<N>`, listed, with what it contains, on the [Releases](https://github.com/newsnowlabs/runcvm/releases) page. Alternatively, build RunCVM on the host and install that build (see [Building](#building)). RunCVM detects the host's architecture when it creates a Container/VM; `--env=RUNCVM_QEMU_ARCH=<x86_64|arm64>` overrides it.
+Releases from v2.0.0 onwards, and their pre-releases, publish images for both amd64 and arm64. The installer installs the image for the host's architecture. Releases up to v1.8.0 publish images for amd64 only. Thus, on an arm64 host, install a v2.0.0 pre-release until v2.0.0 is released. The image tag `next` is always the most recent pre-release: to install it, pass the installer `REPO=newsnowlabs/runcvm:next` (see [Installation](#installation)). To move to a newer pre-release, run the installer again with `--pull`, which pulls `next` afresh rather than reinstalling the copy already on the host: `curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh -s -- --pull`. Each pre-release also has a tag of its own, `v2.0.0-pre<N>`, listed, with what it contains, on the [Releases](https://github.com/newsnowlabs/runcvm/releases) page. Alternatively, build RunCVM on the host and install that build (see [Building](#building)). RunCVM detects the host's architecture when it creates a Container/VM; `--env=RUNCVM_QEMU_ARCH=<x86_64|arm64>` overrides it.
 
 RunCVM has no other host dependencies, apart from Docker (or rootful Podman) and these features of the host's kernel, which the kernels of common distributions provide, built in or as modules that load on demand:
 - KVM: `kvm`, with `kvm_intel` or `kvm_amd` on x86_64 (on arm64, KVM is part of `kvm` itself);
@@ -393,7 +399,7 @@ EOF
 ID=$(aws ec2 run-instances --image-id resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --instance-type m8i.large --cpu-options "NestedVirtualization=enabled" --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=50,VolumeType=gp3}' --user-data file:///tmp/user-data.sh --key-name runcvm-test --security-group-ids $SG --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=runcvm-test}]' --query 'Instances[0].InstanceId' --output text)
 ```
 
-For a Graviton bare-metal instance, replace `amd64` with `arm64` in the image's path, replace the instance type, and remove `--cpu-options`.
+For a Graviton bare-metal instance, replace `amd64` with `arm64` in the image's path, replace the instance type, and remove `--cpu-options`. In the user-data script, also give the installer `REPO=newsnowlabs/runcvm:next` (see [System requirements](#system-requirements)).
 
 This launches the instance into the region's default VPC, whose subnets give instances a public IP address. In an account without a default VPC, or to use another subnet, add `--subnet-id <subnet>` and `--associate-public-ip-address` (and create the security group in that subnet's VPC with `--vpc-id`).
 
@@ -436,11 +442,11 @@ On either platform, once the first-boot script has finished (`cloud-init status 
 
 ### macOS on Apple Silicon
 
-RunCVM runs on Macs with M3 or later chips. On macOS, Docker runs in an arm64 Linux VM, such as one made from [Lima](https://lima-vm.io/)'s `docker-rootful` template, and RunCVM runs inside it as on any arm64 host: install RunCVM in the VM (see [Installation](#installation)), or build and install it there. KVM acceleration needs nested virtualisation, so that the VM has `/dev/kvm`; Apple's Virtualization framework offers it on M3 and later chips, with macOS 15 or later.
+RunCVM runs on Macs with M3 or later chips. On macOS, Docker runs in an arm64 Linux VM, such as one made from [Lima](https://lima-vm.io/)'s `docker-rootful` template, and RunCVM runs inside it as on any arm64 host: install the most recent v2.0.0 pre-release in the VM (see [System requirements](#system-requirements)), or build and install RunCVM there. KVM acceleration needs nested virtualisation, so that the VM has `/dev/kvm`; Apple's Virtualization framework offers it on M3 and later chips, with macOS 15 or later.
 
 **Macs with M1 or M2 chips are not supported.** Their Linux VMs have no `/dev/kvm`, so Container/VMs there run only under software emulation (`--env=RUNCVM_QEMU_ACCEL=auto` or `tcg`), which is much slower.
 
-Quick start, on a Mac with an M3 or later chip and macOS 15 or later:
+Quick start, on a Mac with an M3 or later chip and macOS 15 or later, installing the most recent v2.0.0 pre-release (`next`):
 
 ```console
 # Make and start a Linux VM named runcvm, with Docker, 4 CPUs, 8 GB and nested virtualisation, without Lima's interactive prompts
@@ -449,8 +455,8 @@ limactl start --name=runcvm --tty=false --cpus=4 --memory=8 --set='.nestedVirtua
 limactl shell runcvm ls -l /dev/kvm </dev/null
 # Reserve a pool of 1024 hugepages (2 GB) in the Linux VM, kept across its restarts
 limactl shell runcvm sudo sh -c 'echo "vm.nr_hugepages = 1024" >/etc/sysctl.d/99-hugepages.conf && sysctl -p /etc/sysctl.d/99-hugepages.conf' </dev/null
-# Install RunCVM in the Linux VM
-limactl shell runcvm sh -c 'curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo sh' </dev/null
+# Install RunCVM from the most recent v2.0.0 pre-release in the Linux VM
+limactl shell runcvm sh -c 'curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh' </dev/null
 # Launch an Alpine Container/VM, with the settings, described below, that make it start quickly there
 limactl shell runcvm docker run --rm -it --runtime=runcvm --cpus=1 --memory=512M --env=RUNCVM_HUGETLB=auto --env=RUNCVM_VIRTIOFSD_CACHE=always alpine
 ```
