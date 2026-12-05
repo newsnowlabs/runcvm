@@ -1115,7 +1115,7 @@ By default, the list holds:
 | `xfs` | `mkfs.xfs`, from `xfsprogs` | `mkfs.xfs` rejects a disk smaller than 300M. |
 | `btrfs` | `mkfs.btrfs`, from `btrfs-progs` | `mkfs.btrfs` rejects a disk smaller than 114294784 bytes (109M). Formatted without subvolumes. |
 
-The VM's kernel must provide each filesystem used. RunCVM's Alpine, Debian, Ubuntu and OpenWrt kernels provide all three; its Oracle Linux kernel provides `ext4` and `xfs`, but not `btrfs`. A disk whose filesystem the kernel lacks stops the VM at boot, reporting the missing module.
+The VM's kernel must provide each filesystem used. Every kernel that RunCVM bundles provides all three. An in-image kernel can lack one. A disk whose filesystem the kernel lacks stops the VM at boot, reporting the missing module.
 
 #### Whole-root disks
 
