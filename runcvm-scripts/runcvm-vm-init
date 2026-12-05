@@ -15,7 +15,8 @@ vm_init_warn() {
 }
 
 # Reports error $1 on the console device, which the container's output is connected to, and powers
-# the VM off with exit status 1.
+# the VM off. The Container/VM exits with status $2 (by default EXIT_VM_FAILURE), which
+# runcvm-ctr-exit reads from /.runcvm/exitcode.
 vm_init_error() {
   local console
 
@@ -24,20 +25,20 @@ vm_init_error() {
 
   read -r console </.runcvm/console
   echo "RunCVM: Error: $1" >"/dev/$console"
-  echo 1 >/.runcvm/exitcode
+  echo "${2:-$EXIT_VM_FAILURE}" >/.runcvm/exitcode
   poweroff -f
   exit 1
 }
 
-# This script is the VM's PID 1, and runs with 'bash -e', so a command failing where nothing handles
-# its failure ends it: the kernel then panics, and the VM ends with no exit status recorded, which
-# the container would report as 0. Report any such exit as an error instead, so that the
-# Container/VM exits with status 1, naming the command that failed ($2, BASH_COMMAND, which in an
-# EXIT trap is the command that ended the script) and where in this script it failed: for a failure
-# within a function, the line this script's top level called it from (BASH_LINENO), and the
-# function, where this script defines it rather than a script it sources (such as the 'ip' wrapper
-# that runcvm-ctr-defaults defines); otherwise the failing command's line, which the ERR trap
-# records (an ERR trap runs only at the top level, as this script does not set errtrace).
+# This script is the VM's PID 1, and runs with 'bash -e', so a command failing where nothing
+# handles its failure ends it, and the kernel then panics. Report any such exit as an error, so
+# that the Container/VM exits with status EXIT_VM_FAILURE, naming the command that failed ($2,
+# BASH_COMMAND, which in an EXIT trap is the command that ended the script) and where in this
+# script it failed: for a failure within a function, the line this script's top level called it
+# from (BASH_LINENO), and the function, where this script defines it rather than a script it
+# sources (such as the 'ip' wrapper that runcvm-ctr-defaults defines); otherwise the failing
+# command's line, which the ERR trap records (an ERR trap runs only at the top level, as this
+# script does not set errtrace).
 vm_init_exit() {
   local n=${#FUNCNAME[@]} where="line $VM_INIT_FAILED_LINE"
 
@@ -151,10 +152,10 @@ if [ -f /.runcvm/fstab ]; then
 
   for fs in "${!DISK_FSS[@]}"
   do
-    disk_fs "$fs" || vm_init_error "fs '$fs' is not supported"
+    disk_fs "$fs" || vm_init_error "fs '$fs' is not supported" "$EXIT_CONFIG_ERROR"
     for module in "${DISK_FS_MODULES[@]}"
     do
-      busybox modprobe "$module" || vm_init_error "fs '$fs' needs kernel module '$module', which the VM's kernel ($(busybox uname -r)) lacks"
+      busybox modprobe "$module" || vm_init_error "fs '$fs' needs kernel module '$module', which the VM's kernel ($(busybox uname -r)) lacks" "$EXIT_CONFIG_ERROR"
     done
   done
 fi
@@ -448,7 +449,7 @@ if [ -n "$RUNCVM_KERNEL_MODULES" ]; then
   for module in "${modules[@]}"
   do
     busybox modprobe "$module" || \
-      vm_init_error "RUNCVM_KERNEL_MODULES: kernel module '$module' cannot be loaded into the VM's kernel ($(busybox uname -r))"
+      vm_init_error "RUNCVM_KERNEL_MODULES: kernel module '$module' cannot be loaded into the VM's kernel ($(busybox uname -r))" "$EXIT_CONFIG_ERROR"
   done
 fi
 
@@ -472,7 +473,7 @@ if [ -f /.runcvm/fstab ]; then
     do
       [ -n "$id" ] || continue
       path_decode path "$path"
-      [ -e "$path" ] || vm_init_error "'$path' cannot be mounted over the mount above it: it is missing in the VM"
+      [ -e "$path" ] || vm_init_error "'$path' cannot be mounted over the mount above it: it is missing in the VM" "$EXIT_CONFIG_ERROR"
 
       held="/.runcvm/submounts/$id"
       if [ -d "$path" ]; then
@@ -556,13 +557,13 @@ if [ -f /.runcvm/fstab ]; then
     # For a bind mount from /.runcvm/disks/<n>/<directory>: ${src%/*} is the disk's mountpoint,
     # and ${src##*/} the directory.
     if [[ "$src" = /.runcvm/disks/* ]] && findmnt -rn --mountpoint "${src%/*}" >/dev/null && ! [ -d "$src" ]; then
-      vm_init_error "dst '$dst' cannot be mounted: its disk has no directory '${src##*/}', so was created without this destination; destinations cannot be added to an existing disk"
+      vm_init_error "dst '$dst' cannot be mounted: its disk has no directory '${src##*/}', so was created without this destination; destinations cannot be added to an existing disk" "$EXIT_CONFIG_ERROR"
     fi
     unmounted+=("$dst")
   done </.runcvm/fstab
 
   if [ "${#unmounted[@]}" -gt 0 ]; then
-    vm_init_error "mounting the filesystems in /.runcvm/fstab failed, leaving unmounted: ${unmounted[*]}"
+    vm_init_error "mounting the filesystems in /.runcvm/fstab failed, leaving unmounted: ${unmounted[*]}" "$EXIT_CONFIG_ERROR"
   fi
 
   # With RUNCVM_FSTAB=all, keep the tmpfs that holds the mounts, from which /.runcvm/fstab's bind

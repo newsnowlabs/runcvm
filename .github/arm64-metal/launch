@@ -45,6 +45,10 @@
 #                  the cap and its Pricing API lookup       (default 100)
 #   FALLBACK       with no spot capacity: ondemand, or fail  (default ondemand)
 #   MAX_MINUTES    the host's lifetime, after which it terminates itself      (default 120)
+#   ROOT_IOPS, ROOT_THROUGHPUT  the root volume's (gp3) IOPS and throughput in MiB/s
+#                  (default 16000 and 1000). gp3's baseline, 3000 and 125, is too slow for the
+#                  tests: while the first run pulls its images, Docker cannot stop containers in
+#                  time.
 #   GROUP          resource group: reap acts only within it  (default manual)
 #   REAP           1: reap before launching                  (default 0)
 #   REGIONS        regions to consider                       (default: every enabled region)
@@ -74,6 +78,8 @@ MIN_SCORE=${MIN_SCORE:-1}
 PRICE_CAP_PCT=${PRICE_CAP_PCT:-100}
 FALLBACK=${FALLBACK:-ondemand}
 MAX_MINUTES=${MAX_MINUTES:-120}
+ROOT_IOPS=${ROOT_IOPS:-16000}
+ROOT_THROUGHPUT=${ROOT_THROUGHPUT:-1000}
 PODMAN=${PODMAN:-none}
 case "$PODMAN" in none|system|all) : ;; *) echo "launch: PODMAN must be none, system or all" >&2; exit 2 ;; esac
 GROUP=${GROUP:-manual}
@@ -384,7 +390,7 @@ attempt() { # market region az type price score
   expires=$(( $(date +%s) + MAX_MINUTES * 60 ))
   out=$(aws --region "$region" ec2 run-instances --image-id "${AMI[$region]}" --instance-type "$type" \
     --network-interfaces "DeviceIndex=0,SubnetId=$subnet,Groups=${SG[$region]},AssociatePublicIpAddress=true" \
-    --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":100,"VolumeType":"gp3","DeleteOnTermination":true}}]' \
+    --block-device-mappings "[{\"DeviceName\":\"/dev/sda1\",\"Ebs\":{\"VolumeSize\":100,\"VolumeType\":\"gp3\",\"Iops\":$ROOT_IOPS,\"Throughput\":$ROOT_THROUGHPUT,\"DeleteOnTermination\":true}}]" \
     "${market_opt[@]}" --instance-initiated-shutdown-behavior terminate --user-data "file://$UD" \
     --tag-specifications \
       "ResourceType=instance,Tags=[{Key=Project,Value=$PROJECT_TAG},{Key=Group,Value=$GROUP},{Key=Name,Value=$NAME-$GROUP},{Key=Run,Value=$RUN},{Key=Expires,Value=$expires}]" \

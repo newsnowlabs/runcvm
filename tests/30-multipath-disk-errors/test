@@ -4,15 +4,15 @@
 - An existing disk keeps the layout and filesystem it was created with: a
   spec giving the other layout, several destinations for a disk with layout
   'root', or another filesystem, is rejected, the Container/VM exiting with
-  status 1 and reporting the invalid spec.
+  status 241 and reporting the invalid spec.
 - Adding a destination to an existing disk with layout 'subdirs': the VM
   reports that the disk has no directory for the destination, and the
-  Container/VM exits with status 1.
+  Container/VM exits with status 241.
 - An existing disk with layout 'subdirs' whose file system cannot be mounted
   (zeroed from the end of its superblock to 64KiB, so including its block
   group descriptors): the VM reports the disk's mountpoint and its
   destination as left unmounted, not a missing directory, and the
-  Container/VM exits with status 1.
+  Container/VM exits with status 241.
 - Leaving destinations out of an existing disk's spec, down to one, or
   reusing a disk created with a keyed spec (whose destination contains ':'):
   the Container/VM runs, with the remaining destinations mounted.
@@ -47,16 +47,16 @@ def run_changed(case):
 # (name, first RUNCVM_DISKS, second RUNCVM_DISKS, expected second exit status, expected message or
 # remaining mounts)
 CHANGED = [
-    ("added", "/disks/d,/srv/a:/srv/b,ext4,16M", "/disks/d,/srv/a:/srv/b:/home,ext4,16M", 1,
+    ("added", "/disks/d,/srv/a:/srv/b,ext4,16M", "/disks/d,/srv/a:/srv/b:/home,ext4,16M", 241,
      "RunCVM: Error: dst '/home' cannot be mounted: its disk has no directory 'home', so was created "
      "without this destination; destinations cannot be added to an existing disk"),
-    ("root-to-several", "/disks/d,/srv/a,ext4,16M,layout=root", "/disks/d,/srv/a:/srv/b,ext4,16M", 1,
+    ("root-to-several", "/disks/d,/srv/a,ext4,16M,layout=root", "/disks/d,/srv/a:/srv/b,ext4,16M", 241,
      "disk spec '/disks/d,/srv/a:/srv/b,ext4,16M' invalid: src '/disks/d' exists, with layout 'root', "
      "which holds exactly one dst"),
-    ("root-to-subdirs", "/disks/d,/srv/a,ext4,16M,layout=root", "/disks/d,/srv/a,ext4,16M,layout=subdirs", 1,
+    ("root-to-subdirs", "/disks/d,/srv/a,ext4,16M,layout=root", "/disks/d,/srv/a,ext4,16M,layout=subdirs", 241,
      "disk spec '/disks/d,/srv/a,ext4,16M,layout=subdirs' invalid: src '/disks/d' exists, with layout 'root', "
      "not 'subdirs'"),
-    ("subdirs-to-root", "/disks/d,/srv/a:/srv/b,ext4,16M", "/disks/d,/srv/a,ext4,layout=root", 1,
+    ("subdirs-to-root", "/disks/d,/srv/a:/srv/b,ext4,16M", "/disks/d,/srv/a,ext4,layout=root", 241,
      "disk spec '/disks/d,/srv/a,ext4,layout=root' invalid: src '/disks/d' exists, with layout 'subdirs', "
      "not 'root'"),
     ("removed", "/disks/d,/srv/a:/srv/b:/home,ext4,16M", "/disks/d,/srv/a:/home,ext4,16M", 0,
@@ -65,7 +65,7 @@ CHANGED = [
      "/srv-a /srv/a"),
     ("keyed", "src=/disks/d,dst=/srv/a:b,dst=/home,fs=ext4,size=16M",
      "fs=ext4,destination=/home,source=/disks/d,target=/srv/a:b", 0, "/home /home\n/srv-a:b /srv/a:b"),
-    ("fs-changed", "/disks/d,/srv/a,ext4,16M", "/disks/d,/srv/a,xfs,16M", 1,
+    ("fs-changed", "/disks/d,/srv/a,ext4,16M", "/disks/d,/srv/a,xfs,16M", 241,
      "disk spec '/disks/d,/srv/a,xfs,16M' invalid: src '/disks/d' exists, with fs 'ext4', not 'xfs'"),
 ]
 
@@ -101,7 +101,7 @@ for (name, first, second, status, expected), (r1, r2) in zip(CHANGED, t.parallel
 first, corrupt, second = run_unmountable()
 if t.check("unmountable: first Container/VM exit status", 0, first.returncode) and \
         t.check("unmountable: disk corrupted", 0, corrupt.returncode):
-    t.check("unmountable: second Container/VM exit status", 1, second.returncode)
+    t.check("unmountable: second Container/VM exit status", 241, second.returncode)
     reported = t.check("unmountable: error names what was left unmounted", True,
                        "RunCVM: Error: mounting the filesystems in /.runcvm/fstab failed, leaving unmounted: "
                        "/.runcvm/disks/0 /srv/a" in second.stdout)
