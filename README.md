@@ -1606,7 +1606,7 @@ To upgrade, follow this procedure:
 2. Rerun the installation command, which installs the latest release, or the release named in `REPO` (see [Installation](#installation)), and runs that release's own installer.
 3. Start any RunCVM containers.
 
-The installer reports the version it installed. To see the version installed later, run `cat /opt/runcvm/VERSION`, which gives the release's tag and commit, e.g. `v1.8.0 (2211e3e)`; for a build of other commits, see [Building](#building). Releases up to v1.8.0 install no `VERSION` file.
+The installer reports the version it installed. To see the version installed later, run `cat /opt/runcvm/VERSION`, which gives the release's tag and commit, e.g. `v2.0.0-pre9 (d60cda2)`; for a build of other commits, see [Building](#building). Releases up to v1.8.0 install no `VERSION` file.
 
 ## Building
 
