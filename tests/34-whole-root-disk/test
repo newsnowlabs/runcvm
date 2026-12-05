@@ -22,7 +22,7 @@ switches early in boot. In both --init modes:
   image's contents at another disk's destination, which that disk holds
   instead.
 
-These disk specs are rejected, the Container/VM exiting with status 1 and
+These disk specs are rejected, the Container/VM exiting with status 241 and
 reporting the invalid spec:
 
 - a second disk with destination '/';
@@ -180,7 +180,7 @@ for init, (results, output) in zip(MODES, excludes):
         t.log("output:\n%s" % output)
 
 for (name, disks, spec, message), r in zip(INVALID, invalid):
-    t.check("%s: exit status" % name, 1, r.returncode)
+    t.check("%s: exit status" % name, 241, r.returncode)
     if not t.check("%s: error message" % name, True, ("disk spec '%s' invalid: %s" % (spec, message)) in r.stdout):
         t.log("output:\n%s" % r.stdout)
 

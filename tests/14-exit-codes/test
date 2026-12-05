@@ -20,10 +20,10 @@ status is not passed through. The console checks set headless mode and
 RUNCVM_KERNEL_DEBUG themselves, whatever the runner's --vm-env.
 
 A Container/VM whose boot fails in runcvm-vm-init (here, with its network
-driver blacklisted, so that its network interface never appears) exits 1,
+driver blacklisted, so that its network interface never appears) exits 242,
 with RunCVM's error naming the failure in its output.
 
-A Container/VM whose kernel panics for another reason exits 1. Its output
+A Container/VM whose kernel panics for another reason exits 242. Its output
 has RunCVM's error, which gives the panic's message. Here, the workload
 causes the panic by sysrq.
 
@@ -56,8 +56,8 @@ CASES = [
     ("non-root-exitcode-file", ["--user=1000"], "echo 5 >/.runcvm/exitcode; exit 3", (3, 3)),
     ("non-root-qemu-exit", ["--user=1000"], QEMU_EXIT + " 7; exit 3", (3, 3)),
     ("kernel-debug-exit-3", ["--env=RUNCVM_KERNEL_DEBUG=1"], "exit 3", (0, 3)),
-    ("vm-init-failure", ["--env=RUNCVM_KERNEL_APPEND=module_blacklist=virtio_net"], "echo RAN", (1, 1)),
-    ("kernel-panic", [], "echo c >/proc/sysrq-trigger; exit 3", (1, 1)),
+    ("vm-init-failure", ["--env=RUNCVM_KERNEL_APPEND=module_blacklist=virtio_net"], "echo RAN", (242, 242)),
+    ("kernel-panic", [], "echo c >/proc/sysrq-trigger; exit 3", (242, 242)),
 ]
 
 # The message runcvm-vm-init gives where the VM has no NIC for one of the container's interfaces, as

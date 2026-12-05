@@ -584,7 +584,18 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
    - Exit code
       - [+] Without `--init`, the entrypoint's exit status is the Container/VM's, as for a container (e.g. 127 where the entrypoint does not exist, and 128 plus the signal's number where a signal ends it): the entrypoint is the VM's PID 1, and RunCVM reads its exit status from the kernel's panic when PID 1 exits ("Attempted to kill init! exitcode=…"), which the kernel writes to a console of its own that QEMU saves in `/.runcvm/state/kernel.log` in the container. With [`RUNCVM_KERNEL_DEBUG=1`](#runcvm_kernel_debug), there is no such console, and without `--init` the entrypoint's exit status is not passed through (the kernel's panic, with the status, is shown on the console). With `--init`, the entrypoint is busybox init's child, and its exit status is passed through likewise: `runcvm-exit-watcher`, which RunCVM starts before the entrypoint, receives each process's exit from the kernel's process events connector (`CONFIG_PROC_EVENTS`, enabled in every kernel RunCVM bundles), and records the entrypoint's. (Releases before v2.0.0 pass the entrypoint's exit status through in neither mode: there, a workload sets the exit status only as below.)
       - [+] Either way, a workload may set the exit status itself, by writing it to `/.runcvm/exitcode` (supported exit codes 0-255) or calling `/.runcvm/guest/sbin/qemu-exit <code>` (supported exit codes 0-127), which takes precedence. Both require the application to run as root, as `/.runcvm` is accessible only to root.
-      - [+] If the VM's kernel panics for another reason (e.g. it runs out of memory while it boots), the Container/VM exits with status 1. The error gives the panic's message: "RunCVM: Error: the VM's kernel panicked: …". This does not apply if the workload set an exit status before the panic. RunCVM finds the panic in the kernel log. With [`RUNCVM_KERNEL_DEBUG=1`](#runcvm_kernel_debug) there is no kernel log, so RunCVM does not find the panic.
+      - [+] RunCVM's own failures after the container starts have exit statuses of their own, which workloads seldom use, each with an error that starts "RunCVM: Error:" or "Error:". Errors that RunCVM finds when Docker creates the container (e.g. an invalid setting) make `docker run` exit with Docker's status 125 (Podman's 126 or 127), before the container starts.
+         - **241**: a configuration that cannot work. The same command fails again until the configuration changes. Examples:
+            - an invalid disk spec, or a disk whose filesystem cannot be mounted;
+            - a filesystem or kernel module that the VM's kernel lacks;
+            - no `/dev/kvm`, where [`RUNCVM_QEMU_ACCEL`](#runcvm_qemu_accel) does not allow software emulation;
+            - a network that RunCVM cannot bridge.
+         - **242**: the VM failed, or RunCVM failed while it prepared or ran the VM. Such a failure may not happen again. Examples:
+            - the VM's kernel panicked while it booted;
+            - `runcvm-vm-init` failed;
+            - a filesystem could not be made on a new disk;
+            - `virtiofsd` did not start.
+      - [+] If the VM's kernel panics for another reason (e.g. it runs out of memory while it boots), the Container/VM exits with status 242. The error gives the panic's message: "RunCVM: Error: the VM's kernel panicked: …". This does not apply if the workload set an exit status before the panic. RunCVM finds the panic in the kernel log. With [`RUNCVM_KERNEL_DEBUG=1`](#runcvm_kernel_debug) there is no kernel log, so RunCVM does not find the panic.
    - Disk performance
       - [+] No mountpoints are required for basic operation for most applications. Volume or disk mountpoints may be needed for running `dockerd` or to improve disk performance
       - [-] `dockerd` needs a disk holding `/var/lib/docker` and `/var/lib/containerd`: see [Running Docker in a RunCVM Container/VM](#running-docker-in-a-runcvm-containervm)
@@ -1003,7 +1014,7 @@ RunCVM also gives the kernel `initramfs_async=0`, so that the kernel unpacks its
 
 **`RUNCVM_KERNEL_MODULES=<module>[,<module>...]`**
 
-Kernel modules to load into the VM's kernel when it boots, before the workload starts, e.g. `--env=RUNCVM_KERNEL_MODULES=kvm_intel` for VMs nested in the Container/VM. The kernel loads most modules on demand, when they are first needed (e.g. a filesystem's, on its first mount), so this is for modules that nothing requests. A value that is not a comma-separated list of module names is rejected when the Container/VM is created; a module that the VM's kernel lacks stops the Container/VM before its workload starts, with exit status 1 and an error naming the module.
+Kernel modules to load into the VM's kernel when it boots, before the workload starts, e.g. `--env=RUNCVM_KERNEL_MODULES=kvm_intel` for VMs nested in the Container/VM. The kernel loads most modules on demand, when they are first needed (e.g. a filesystem's, on its first mount), so this is for modules that nothing requests. A value that is not a comma-separated list of module names is rejected when the Container/VM is created; a module that the VM's kernel lacks stops the Container/VM before its workload starts, with exit status 241 and an error naming the module.
 
 ### RUNCVM_DISKS
 
@@ -1071,7 +1082,7 @@ The destinations of a disk with layout `subdirs`, besides the rules for every de
 - must not overlap: no destination may be the same as, or an ancestor of, another, once any symbolic links in the image are resolved (e.g. `/var/lib` and `/var/lib/docker` are rejected, as are `/var/run` and `/run` in an image where `/var/run` links to `/run`);
 - must not be `/lost+found`, whose directory name would clash with the `lost+found` that `mke2fs` creates in every filesystem's root (use `layout=root` for it).
 
-Destinations may be left out of an existing disk's spec, leaving their directories on the disk unmounted, so long as at least one remains; but destinations cannot be added: when a destination has no directory on an existing disk, the VM reports the error and powers off with exit status 1.
+Destinations may be left out of an existing disk's spec, leaving their directories on the disk unmounted, so long as at least one remains; but destinations cannot be added: when a destination has no directory on an existing disk, the VM reports the error and powers off with exit status 241.
 
 A disk with layout `root` has exactly one destination, holds its files at its root, and is mounted directly at the destination. Any existing disk without its filesystem's `subdirs` label, including any disk created by an earlier RunCVM release, has layout `root`.
 
@@ -1664,7 +1675,7 @@ The `runcvm-ctr-entrypoint`:
 The `runcvm-init` process:
 - Is RunCVM's custom init process, that takes over as PID1 within the container, supervising `runcvm-ctr-qemu` to launch the VM.
 - Waits for a stop signal: SIGTERM, SIGINT, SIGPWR, or SIGRTMIN+3 or SIGRTMIN+4, which images for systemd declare as their stop signal. On receiving one, it spawns `runcvm-ctr-shutdown`, which asks the VM to power off as [`RUNCVM_SHUTDOWN`](#runcvm_shutdown) specifies. It never passes these signals to QEMU, which would end it at once.
-- Waits for its child (QEMU) to exit. When it does, execs `runcvm-ctr-exit`, which exits with the exit code the application saved in `/.runcvm/exitcode`, if any; or else with the exit status of the VM's PID 1, from the kernel's panic when it exited, in `/.runcvm/state/kernel.log`; or else with 1 and an error, after any other kernel panic in that log; or else with the status the application gave `qemu-exit`.
+- Waits for its child (QEMU) to exit. When it does, execs `runcvm-ctr-exit`, which exits with the exit code in `/.runcvm/exitcode`, if any (the application saves an exit code there, and so does RunCVM after an error of its own: 241 or 242, see [Features and limitations](#features-and-limitations)); or else with the exit status of the VM's PID 1, from the kernel's panic when it exited, in `/.runcvm/state/kernel.log`; or else with 242 and an error, after any other kernel panic in that log; or else with the status the application gave `qemu-exit`.
 
 The `runcvm-ctr-qemu` script:
 - Prepares disk backing files as specified by `--env=RUNCVM_DISKS=<disks>`: it checks every disk spec and plans every mount (the disks, the tmpfs mounts, and the volumes and bind mounts they hide) before creating anything, then creates each new disk, populating a new whole-root disk last, and writes the fstab the VM mounts
