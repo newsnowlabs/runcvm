@@ -9,7 +9,7 @@
   host's interfaces and routes are unchanged (other than the engine's own,
   which concurrent runs add and remove).
 - --network=none: with no network interface, the container-side entrypoint
-  fails with exit status 1 and an explanation, before the VM starts.
+  fails with exit status 241 and an explanation, before the VM starts.
   (--internal networks, which have no default route, are supported: see
   tests/47-internal-network.)
 
@@ -48,7 +48,7 @@ def check_failure(desc, r, status, message):
     t.check("%s: workload did not run" % desc, False, "workload-ran" in r.stdout)
 
 
-check_failure("--network=none", run("none", "--network=none"), 1, NO_NETWORK_MESSAGE)
+check_failure("--network=none", run("none", "--network=none"), 241, NO_NETWORK_MESSAGE)
 
 if t.ENGINE == "podman":
     # Podman's info names only its default OCI runtime; RunCVM is installed in /opt/runcvm.

@@ -11,6 +11,7 @@
   --cpus's CPU count. Without --cpus, there is no quota. (Checked where the host uses
   cgroup v2.)
 - RUNCVM_KERNEL_APPEND is appended to the VM kernel's command line.
+- The VM kernel's command line has initramfs_async=0.
 
 The expected values describe current behaviour. A change to it must update
 them deliberately.
@@ -83,6 +84,7 @@ for (name, opts, cpus, memory, quota), result in zip(CASES, t.parallel(run, CASE
     # (16% on arm64, whose kernels reserve more).
     t.check("%s: VM memory about %dM (MemTotal %dM)" % (name, memory, got_mem), True,
             memory * (0.84 if platform.machine() == "aarch64" else 0.88) <= got_mem <= memory)
+    t.check("%s: initramfs_async=0 on the kernel command line" % name, True, "initramfs_async=0" in cmdline.split())
     if name == "kernel-append":
         t.check("%s: argument on the kernel command line" % name, True, "runcvm.test=marker" in cmdline.split())
 
