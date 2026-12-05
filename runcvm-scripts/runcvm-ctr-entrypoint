@@ -162,6 +162,10 @@ ip -N -json route show | jq -r '.[] | select(.scope != "253" and .dst != "defaul
 # the kernel when the VM brings up its interface.
 ip -N -6 -json route show | jq -r '.[] | select(.protocol != "2" and .dst != "default" and .dst != "fe80::/64") | "\(.dst) \(.gateway) \(.dev)"' >/.runcvm/network/routes6
 
+# The VM's addresses, for the firewall rules below
+VM_ADDRS4=()
+VM_ADDRS6=()
+
 for if in $(ip -json link show | jq -r '.[] | .ifname')
 do
 
@@ -218,6 +222,9 @@ do
   # then produces no output at all for read to consume.)
   read -r DOCKER_IF6_IP DOCKER_IF6_IP_NETPREFIX < \
     <(ip -N -json addr show "$if" | jq -r '.[0].addr_info[] | select(.family=="inet6" and .scope=="0" and ((.deprecated // false) | not)) | [.local, .prefixlen] | @tsv' | head -n 1) || true
+
+  [ -n "$DOCKER_IF_IP" ] && VM_ADDRS4+=("$DOCKER_IF_IP")
+  [ -n "$DOCKER_IF6_IP" ] && VM_ADDRS6+=("$DOCKER_IF6_IP")
 
   # Save container network parameters. A gateway of '-' gives the VM no default route through the
   # interface.
@@ -409,6 +416,14 @@ if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISP
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $QEMU_BRIDGE_IF_IP tcp dport $VNC_PORT redirect comment \"VNC: hand connections to QEMU\""
 fi
 
+ROUTED_RULES=""
+if [ ${#VM_ADDRS4[@]} -gt 0 ]; then
+  ROUTED_RULES+=$'\n'"ip daddr { $(IFS=,; echo "${VM_ADDRS4[*]}") } tcp dport $SSHD_PORT drop comment \"docker exec: let only this container reach the VM's dropbear, by IPv4 routed through the container\""
+fi
+if [ ${#VM_ADDRS6[@]} -gt 0 ]; then
+  ROUTED_RULES+=$'\n'"ip6 daddr { $(IFS=,; echo "${VM_ADDRS6[*]}") } tcp dport $SSHD_PORT drop comment \"docker exec: let only this container reach the VM's dropbear, by IPv6 routed through the container\""
+fi
+
 if ! nft -f - <<_EOF_
 table bridge runcvm {
   chain prerouting {
@@ -423,6 +438,20 @@ table bridge runcvm {
     type filter hook forward priority filter; policy accept;
     oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
     $BRIDGE_FORWARD_RULES
+  }
+}
+# A frame from another host can reach the container's IP stack instead of the VM: one addressed
+# to a MAC the container holds, such as the container interface's own. Docker's gratuitous ARP
+# for the container's address, sent from that MAC as the container starts, can point another
+# host's existing neighbour entry at it. The container's stack then routes the frame's packet on
+# to the VM. That packet leaves the bridge through its output hook, so the forward hook's rule
+# above does not see it. This rule drops TCP to dropbear's port in packets that the container
+# routes to the VM's addresses. Other routed traffic is not affected. 'docker exec' connects from
+# this namespace, so the forward hook does not see it.
+table inet runcvm {
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    $ROUTED_RULES
   }
 }
 table ip runcvm {
