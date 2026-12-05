@@ -217,7 +217,7 @@ For example, RunCVM can launch [OpenWrt](#openwrt), and is 're-entrant', in the 
 - Improved security compared to the standard container runtime, and as much security as possible without compromising the simplicity of the implementation
 - Command-line and image-embedded options for customising the a container's VM specifications, devices, kernel
 - Intelligent kernel selection, according to the distribution used in the image being launched
-- No external dependencies, except for Docker/Podman and relevant Linux kernel modules (`kvm` and `tun`)
+- No external dependencies, except for Docker/Podman and the Linux kernel features listed in [System requirements](#system-requirements)
 - Support multiple Docker network interfaces attached to a container that is not running (created but not yet started, or stopped) using `docker run --network=<network>` and `docker network connect`
 - Dual-stack (IPv4 and IPv6) networking, where the host and Docker are already configured to support it
 
