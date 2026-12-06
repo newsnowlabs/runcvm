@@ -217,7 +217,7 @@ For example, RunCVM can launch [OpenWrt](#openwrt), and is 're-entrant', in the 
 - Improved security compared to the standard container runtime, and as much security as possible without compromising the simplicity of the implementation
 - Command-line and image-embedded options for customising the a container's VM specifications, devices, kernel
 - Intelligent kernel selection, according to the distribution used in the image being launched
-- No external dependencies, except for Docker/Podman and relevant Linux kernel modules (`kvm` and `tun`)
+- No external dependencies, except for Docker/Podman and the Linux kernel features listed in [System requirements](#system-requirements)
 - Support multiple Docker network interfaces attached to a container that is not running (created but not yet started, or stopped) using `docker run --network=<network>` and `docker network connect`
 - Dual-stack (IPv4 and IPv6) networking, where the host and Docker are already configured to support it
 
@@ -242,6 +242,8 @@ RunCVM has no other host dependencies, apart from Docker (or rootful Podman) and
 - optionally, `vhost_net` (`CONFIG_VHOST_NET`), for `RUNCVM_QEMU_NET_VHOST=1`.
 
 RunCVM does not need the `br_netfilter` module; [docs/adr/0001-container-firewall-without-br-netfilter.md](docs/adr/0001-container-firewall-without-br-netfilter.md) records why, and how RunCVM would support a host whose kernel lacks bridge-family `nf_tables`.
+
+RunCVM works with Docker's default configuration. It also works with `"userland-proxy": false` in `/etc/docker/daemon.json`. With this setting, Docker 29 and later load the `br_netfilter` module on the host, and do not start if they cannot load it.
 
 RunCVM comes packaged with all binaries and libraries it needs to run (including its own QEMU binary).
 
@@ -366,8 +368,6 @@ EOF
 
 gcloud compute instances create runcvm-vmx-test --zone=us-central1-a --machine-type=n2-highmem-2 --network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=default --metadata-from-file=startup-script=/tmp/startup-script.sh --no-restart-on-failure --maintenance-policy=TERMINATE --provisioning-model=SPOT --instance-termination-action=STOP  --no-service-account --no-scopes --create-disk=auto-delete=yes,boot=yes,image=debian-13-vmx,mode=rw,size=50,type=pd-ssd --no-shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring --labels=goog-ec-src=vm_add-gcloud --reservation-affinity=any
 ```
-
-RunCVM works with Docker's default configuration. It also works with `"userland-proxy": false` in `/etc/docker/daemon.json`, with which Docker (as of Docker 29) loads the `br_netfilter` module on the host, and does not start if it cannot; RunCVM itself does not need `br_netfilter`.
 
 ### Install on AWS
 
@@ -576,7 +576,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [-] `--dns=<IPv6 address>` is not supported: the VM's DNS requests are proxied via `dnsmasq` running in the container, whose own traffic reaches the network only over IPv4 (as with IPv4, the VM holds the container's Docker-assigned address, and the container has no IPv6 address or route of its own)
    - Execution environment
       - [+] `--user` (or `-u`) is supported
-      - [?] `--workdir` (or `-w`) is supported
+      - [+] `--workdir` (or `-w`) is supported
       - [+] `--env` (or `-e`), `--env-file` is supported
       - [+] `--entrypoint` is supported
       - [+] `--init` - is supported (but runs RunCVM's own VM init process rather than Docker's default, `tini`)
@@ -598,7 +598,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [-] Other container resource limit options such as (`--cpu-*`), block IO (`--blkio-*`), kernel memory (`--kernel-memory`) are unsupported or untested
    - Exit code
       - [+] Without `--init`, the entrypoint's exit status is the Container/VM's, as for a container (e.g. 127 where the entrypoint does not exist, and 128 plus the signal's number where a signal ends it): the entrypoint is the VM's PID 1, and RunCVM reads its exit status from the kernel's panic when PID 1 exits ("Attempted to kill init! exitcode=…"), which the kernel writes to a console of its own that QEMU saves in `/.runcvm/state/kernel.log` in the container. With [`RUNCVM_KERNEL_DEBUG=1`](#runcvm_kernel_debug), there is no such console, and without `--init` the entrypoint's exit status is not passed through (the kernel's panic, with the status, is shown on the console). With `--init`, the entrypoint is busybox init's child, and its exit status is passed through likewise: `runcvm-exit-watcher`, which RunCVM starts before the entrypoint, receives each process's exit from the kernel's process events connector (`CONFIG_PROC_EVENTS`, enabled in every kernel RunCVM bundles), and records the entrypoint's. (Releases before v2.0.0 pass the entrypoint's exit status through in neither mode: there, a workload sets the exit status only as below.)
-      - [+] Either way, a workload may set the exit status itself, by writing it to `/.runcvm/exitcode` (supported exit codes 0-255) or calling `/.runcvm/guest/sbin/qemu-exit <code>` (supported exit codes 0-127), which takes precedence. Both require the application to run as root, as `/.runcvm` is accessible only to root.
+      - [+] Either way, a workload may set the exit status itself, by writing it to `/.runcvm/exitcode` (supported exit codes 0-255) or calling `/.runcvm/guest/sbin/qemu-exit <code>`, which takes precedence. `qemu-exit` takes exit codes 0-127 on x86-64 and 0-255 on arm64. Both require the application to run as root, as `/.runcvm` is accessible only to root.
       - [+] RunCVM's own failures after the container starts have exit statuses of their own, which workloads seldom use, each with an error that starts "RunCVM: Error:" or "Error:". Errors that RunCVM finds when Docker creates the container (e.g. an invalid setting) make `docker run` exit with Docker's status 125 (Podman's 126 or 127), before the container starts.
          - **241**: a configuration that cannot work. The same command fails again until the configuration changes. Examples:
             - an invalid disk spec, or a disk whose filesystem cannot be mounted;
@@ -685,7 +685,7 @@ This table provides a high-level comparison of RunCVM and Kata across various fe
 |---------|--------|------|
 | **Methodology** | Boots VM from distribution kernels with container's filesystem directly mounted as root filesystem, using virtiofs. VM setup code and kernel modules are bind-mounted into the container. VM's PID1 runs setup code to reproduce the container's networking environment within the VM before executing the container's original entrypoint. | Boots VM from custom kernel with custom root disk image, mounts the virtiofsd-shared host container filesystem to a target folder and executes the container's entrypoint within a restricted namespace having chrooted to that folder. |
 | **Privileges/restrictions** | Container code has full root access to VM and its devices. It may run anything that runs in a VM, mounting filesystems, installing kernel modules, accessing devices. RunCVM helper processes are visible to `ps` etc. | Runs container code inside a VM namespace with restricted privileges. Use of mounts, kernel modules is restricted. Kata helper processes (like kata-agent and chronyd) are invisible to `ps`.|
-| **Kernels** | Launches stock Alpine, Debian, Ubuntu kernels. Kernel `/lib/modules` automatically mounted within VM. Install any needed modules without host reconfiguration. | Launches custom kernels. Kernel modules aren't mounted and need host reconfiguration to be installed. |
+| **Kernels** | Launches stock Debian, Ubuntu, AlmaLinux, Fedora, openSUSE and Alpine kernels. Kernel `/lib/modules` automatically mounted within VM. Install any needed modules without host reconfiguration. | Launches custom kernels. Kernel modules aren't mounted and need host reconfiguration to be installed. |
 | **Networking/DNS** | Docker container networking + internal/external DNS out-of-the-box. No support for `docker network connect/disconnect` | DNS issues presented: with custom network, external ping works, but DNS lookups fail both for internal docker hosts and external hosts.[^1] |
 | **Memory** | VM assigned and reports total memory as per `--memory <mem>` | VM total memory reported by `free` appears unrelated to `--memory <mem>` specified [^2] |
 | **CPUs** | VM assigned and reports CPUs as per `--cpus <cpus>` | CPUs must be hardcoded in Kata host config |
@@ -1115,7 +1115,7 @@ By default, the list holds:
 | `xfs` | `mkfs.xfs`, from `xfsprogs` | `mkfs.xfs` rejects a disk smaller than 300M. |
 | `btrfs` | `mkfs.btrfs`, from `btrfs-progs` | `mkfs.btrfs` rejects a disk smaller than 114294784 bytes (109M). Formatted without subvolumes. |
 
-The VM's kernel must provide each filesystem used. RunCVM's Alpine, Debian, Ubuntu and OpenWrt kernels provide all three; its Oracle Linux kernel provides `ext4` and `xfs`, but not `btrfs`. A disk whose filesystem the kernel lacks stops the VM at boot, reporting the missing module.
+The VM's kernel must provide each filesystem used. Every kernel that RunCVM bundles provides all three. An in-image kernel can lack one. A disk whose filesystem the kernel lacks stops the VM at boot, reporting the missing module.
 
 #### Whole-root disks
 
@@ -1606,7 +1606,7 @@ To upgrade, follow this procedure:
 2. Rerun the installation command, which installs the latest release, or the release named in `REPO` (see [Installation](#installation)), and runs that release's own installer.
 3. Start any RunCVM containers.
 
-The installer reports the version it installed. To see the version installed later, run `cat /opt/runcvm/VERSION`, which gives the release's tag and commit, e.g. `v1.8.0 (2211e3e)`; for a build of other commits, see [Building](#building). Releases up to v1.8.0 install no `VERSION` file.
+The installer reports the version it installed. To see the version installed later, run `cat /opt/runcvm/VERSION`, which gives the release's tag and commit, e.g. `v2.0.0-pre9 (d60cda2)`; for a build of other commits, see [Building](#building). Releases up to v1.8.0 install no `VERSION` file.
 
 ## Building
 
@@ -1658,7 +1658,7 @@ In more detail, the RunCVM runtime `create` process:
    - Set the container env var `RUNCVM_CPUS` to the intended `--cpus` count so it can be passed to the VM
    - Extract and delete all requested tmpfs mounts (these will be independently mounted by the VM).
    - Add a bind mount from `/` to `/vm` that will recursively mount the following preceding mounts:
-      - A bind mount from `/opt/runcvm` on the host to `/opt/runcvm` in the container.
+      - A read-only bind mount from `/opt/runcvm` on the host to `/.runcvm/guest` in the container, inside the tmpfs below.
       - A tmpfs mounted at `/.runcvm`
    - Add a tmpfs at `/run` in the container only.
    - Map all requested bind mounts from their original mountpoint `<mnt>` to `/vm/<mnt>` (except where `<mnt>` is at or below `/disks`).
@@ -1773,7 +1773,14 @@ Without `--vm-cpus`, each Container/VM has as many CPUs as the host, and several
 
 `tests/run` (Python 3, standard library only) exits `0` if every selected test passed or was skipped, `1` if any failed or timed out, and `2` on a harness error (for example, no tests selected, an unknown requirement, or the Docker daemon or runtime not available). It writes per-test logs, `results.tap`, `junit.xml`, `results.json`, `summary.txt` and `status` to a results directory (`--results DIR`, default `${TMPDIR:-/tmp}/runcvm-tests/<run-id>`), each recording the version of the RunCVM package installed at `/opt/runcvm` (from its `VERSION` file), and removes any containers, networks and volumes a test leaves behind that carry the test's labels. Use `--runtime NAME` (or `RUNTIME`) to test a runtime other than `runcvm`.
 
-Each test is a directory under `tests/` containing an executable `test` file, in any language, which exits `0` to pass, `77` to skip (logging `SKIP: <reason>`), and any other code to fail. Optional files in the directory set its `tier` (`core`, the default, or `extended`), `timeout` (seconds; default 1800) and `requires` (any of `vm`, `kvm`, `ipv6` and `docker>=<major>.<minor>`; a test whose requirements are not met is skipped without running; `kvm` means VMs actually use KVM acceleration, and `docker>=29.0`, for example, that dockerd's version is at least 29.0).
+Each test is a directory under `tests/` containing an executable `test` file, in any language, which exits `0` to pass, `77` to skip (logging `SKIP: <reason>`), and any other code to fail. Optional files in the directory set its `tier` (`core`, the default, or `extended`), `timeout` (seconds; default 1800) and `requires`. The runner skips a test whose requirements are not met, without running it. The requirements are:
+
+- `vm`: real RunCVM Container/VMs, not a standard runtime under `--mock` (see [Developing the tests without KVM](#developing-the-tests-without-kvm-stand-in-mode));
+- `kvm`: VMs use KVM acceleration;
+- `ipv6`: dockerd can create an IPv6-enabled network;
+- `runcvm-package`: RunCVM's package is installed at `/opt/runcvm`;
+- `docker`: the engine is Docker, not Podman;
+- `docker>=<major>.<minor>`: dockerd's version is at least `<major>.<minor>`, e.g. `docker>=29.0`.
 
 Each `docker exec`, and each `docker run` not detached, that a test runs through the helpers (or through `docker` in a bash test) has a deadline, `RUNCVM_TEST_EXEC_TIMEOUT` (default 60 seconds, or 300 with `--accel tcg`), after which it fails with exit status 124, so that a hung command fails its check instead of holding the test until its time limit.
 
