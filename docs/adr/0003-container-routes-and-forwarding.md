@@ -39,13 +39,26 @@ The VM's own traffic crosses the bridge. It uses the VM's routes, not the contai
 |---|---|---|---|---|---|
 | `docker exec` | `dbclient` | the VM's address, port 22222 | subnet route | `169.254.53.1`, source-NATed to `RUNCVM_DNS_IP` | yes |
 | DNS forwarding, VM to Docker's DNS | `dnsmasq` | `127.0.0.11` | loopback | `127.0.0.1` | yes |
-| Docker's DNS to a server marked `host(…)` in `# ExtServers:` (the host's servers) | `dockerd` | the host's DNS servers | none: `dockerd` sends from the host's network namespace | the host's | yes |
-| Docker's DNS to any other `# ExtServers:` entry (from `--dns`) | `dockerd` | the `--dns` servers | default route, or the subnet route of a server on an attached network | `169.254.53.1` | **no**: no reply comes back without the source NAT in Decision |
+| Docker's DNS to the host's servers, Docker 28 and later | `dockerd` | the host's DNS servers | none: `dockerd` sends from the host's network namespace | the host's | yes |
+| Docker's DNS to the host's servers, before Docker 28 | `dockerd` | the host's DNS servers | default route, or the subnet route of a server on an attached network | `169.254.53.1` | **no**: no reply comes back without the source NAT in Decision |
+| Docker's DNS to the `--dns` servers, or dockerd's own `--dns` servers | `dockerd` | those servers | default route, or the subnet route of a server on an attached network | `169.254.53.1` | **no**: no reply comes back without the source NAT in Decision |
 | VNC replies, to a client on an attached network | QEMU | the client | subnet route | the VM's address, from the reversed redirect | yes |
 | VNC replies, to a client off the attached networks | QEMU | the client | default route | the VM's address | not verified |
 | A peer that sends to the bridge's MAC address (routed path) | the container's IP stack | the VM | subnet route, with forwarding on | the peer's | yes; unwanted |
 
 Under Podman, the VM queries the DNS server at the network's gateway address directly. On Docker's default bridge network, the VM queries the container's DNS servers directly. In both cases the container sends no DNS traffic.
+
+### Docker's DNS, by Docker version
+
+On a user-defined network, the container's `/etc/resolv.conf` names Docker's DNS, `127.0.0.11`. Docker's DNS answers container names itself. It sends other names to upstream servers. The Docker version sets which upstream servers `dockerd` queries from the container's network namespace. The container's `/etc/resolv.conf` shows the version's behaviour:
+
+| Docker | `# ExtServers:` line | The host's servers | `--dns` servers, and dockerd's own `--dns` servers |
+|---|---|---|---|
+| 28 and later | the servers, with the host's servers marked `host(…)` | from the host's network namespace | from the container's network namespace |
+| 26 and 27 | the servers, none marked | from the container's network namespace | from the container's network namespace |
+| 20.10 to 25 | none | from the container's network namespace | from the container's network namespace |
+
+So before Docker 28, every Container/VM on a user-defined network needs the source NAT in Decision to resolve names other than container names. With Docker 28 and later, only a Container/VM with `--dns`, or on a host where dockerd has its own `--dns` setting, needs it.
 
 On networks with no default route, such as `--internal` networks, the container has no default route. Docker's DNS then cannot reach a `--dns` server off the attached networks. This is true for a runc container and for a Container/VM.
 
@@ -55,7 +68,7 @@ For a packet that the container's network namespace sends or routes:
 
 1. Does a process in the VM send it? Then it crosses the bridge, and the container's routes do not apply.
 2. Is the destination a loopback address? Then no route on a bridge applies.
-3. Does `dockerd` send it from the host's network namespace? This is true for DNS servers marked `host(…)`. Then the container's routes do not apply.
+3. Does `dockerd` send it from the host's network namespace? This is true for DNS servers marked `host(…)`, which Docker 28 and later mark. Then the container's routes do not apply.
 4. Is the destination on an attached network's subnet? Then the subnet route on that network's bridge applies.
 5. Otherwise, the default route applies. The source address is `169.254.53.1`, so the packet needs source NAT to an address that the network routes.
 
@@ -64,19 +77,22 @@ A packet can arrive at the container's IP stack with the VM's address as its des
 ## Decision
 
 - **Subnet routes:** keep them. `docker exec`, and VNC replies to clients on an attached network, need them.
-- **The default route:** keep it. Docker's DNS needs it to reach `--dns` servers off the attached networks. VNC replies to clients off the attached networks probably need it.
-- **Source NAT for Docker's DNS:** a rule source-NATs Docker's DNS queries from `169.254.53.1`. It matches UDP and TCP to port 53. It changes the source to the VM's address on the bridge that sends the query, with a port in the range 61000-65535. A bridge-family rule matches the replies: source port 53, and a destination port in that range. It delivers them to the container. The VM's own traffic does not use those ports, because Linux's default range of ephemeral ports ends at 60999.
+- **The default route:** keep it. Docker's DNS needs it to reach upstream servers off the attached networks, where it queries them from the container's network namespace. VNC replies to clients off the attached networks probably need it.
+- **Source NAT for Docker's DNS:** on each bridge, a rule source-NATs Docker's DNS queries from `169.254.53.1`. It matches UDP and TCP to port 53. It changes the source to the VM's address on that bridge, with a port in the range 61000-65535. A bridge-family rule matches the replies: source port 53, and a destination port in that range. It delivers them to the container. The VM's own traffic does not use those ports, because Linux's default range of ephemeral ports ends at 60999.
+- **Which servers the source NAT matches:** `runcvm-ctr-entrypoint` reads the `# ExtServers:` line in the container's `/etc/resolv.conf`:
+  - The rules match the IPv4 servers that the line does not mark `host(…)`.
+  - If there is no such line, the rules match any server.
+  - If the line marks every server `host(…)`, there are no rules, and no ports are reserved.
 - **IP forwarding:** RunCVM does not depend on it in bridged mode, and does not need to turn it off. A rule in `table inet runcvm` drops routed TCP to the VM's `dropbear` port. This works with forwarding on or off.
 - **The routed path:** where the VM holds the container interface's MAC address, normal peers do not use the routed path. Only a peer that sends to the bridge's MAC address uses it.
 
 ## Consequences
 
-- A Container/VM on a Docker user-defined network resolves names through `--dns` servers, as a runc container does.
-- A workload in the VM that receives packets from source port 53 on ports 61000-65535 does not get them, because the container receives them.
+- A Container/VM on a Docker user-defined network resolves names through the upstream servers, as a runc container does, with every Docker version from 20.10.
+- Where the rules apply, a workload in the VM that receives packets from the matched servers' port 53 on ports 61000-65535 does not get them, because the container receives them. Before Docker 26, the rules match any server.
+- The rules depend on the format of Docker's `# ExtServers:` line. If a later Docker version changes the format, `runcvm-ctr-entrypoint` must read the new format.
 - A future NAT mode, which publishes the VM's ports through the container without the bridge, needs IP forwarding on. It also needs a forward filter in the container that allows only the published ports and the replies.
 
 ## To verify
 
 - VNC replies to a client off the attached networks, with Docker's `"userland-proxy": false`.
-- `"dns"` in `/etc/docker/daemon.json`: whether `# ExtServers:` marks those servers `host(…)`.
-- A macvlan network with `--dns`.
