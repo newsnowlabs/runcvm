@@ -166,6 +166,7 @@ ip -N -6 -json route show | jq -r '.[] | select(.protocol != "2" and .dst != "de
 VM_ADDRS4=()
 VM_ADDRS6=()
 
+DNS_NAT_IFS=()
 for if in $(ip -json link show | jq -r '.[] | .ifname')
 do
 
@@ -212,6 +213,15 @@ do
   if [ "$DOCKER_IF_DRIVER" = "macvlan" ] && [ "$DOCKER_IF_DRIVER_MODE" = "passthru" ]; then
     VM_TAKES_IF_MAC=0
     VM_NIC_MAC="$BR_MAC"
+  fi
+
+  # The interface's name, the VM's address on it, and the MAC that its bridge delivers up to the
+  # container (the bridge's own MAC where the VM takes the interface's MAC, the interface's MAC
+  # otherwise), for the rules for Docker's DNS queries below.
+  if [ "$VM_TAKES_IF_MAC" = "1" ]; then
+    DNS_NAT_IFS+=("$if $DOCKER_IF_IP $BR_MAC")
+  else
+    DNS_NAT_IFS+=("$if $DOCKER_IF_IP $DOCKER_IF_MAC")
   fi
 
   # Capture a global IPv6 address for this interface, if any. Absence of a
@@ -395,12 +405,13 @@ fi
 # answer every VM. Where the container holds the address, the bridge rules let only ARP requests
 # from this container's VM reach it, and forward no ARP that names it.
 divert() {
-  echo "iifname \"$1\" ip daddr $2 $3 ether daddr set $QEMU_BRIDGE_IF_MAC meta pkttype set host comment \"$4\""
+  echo "iifname \"$1\" ip daddr $2 $3 ether daddr set ${5:-$QEMU_BRIDGE_IF_MAC} meta pkttype set host comment \"$4\""
 }
 
 BRIDGE_RULES=$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "tcp sport $SSHD_PORT" "docker exec: deliver the VM's replies to the container")
 BRIDGE_FORWARD_RULES=""
 NAT_PREROUTING_RULES=""
+NAT_POSTROUTING_RULES=""
 
 if [ "$RUNCVM_DNS_ONLINK" = "1" ]; then
   BRIDGE_RULES+=$'\n'"iifname != \"tap-$QEMU_BRIDGE_IF\" arp daddr ip $RUNCVM_DNS_IP drop comment \"answer ARP for the DNS address only to this VM\""
@@ -411,6 +422,26 @@ fi
 if [ "$RUNCVM_DNS" = "1" ]; then
   BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "udp dport 53" "DNS: deliver the VM's requests to dnsmasq")
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP udp dport 53 redirect comment \"DNS: hand the VM's requests to dnsmasq\""
+fi
+
+# Docker's DNS: dockerd sends its queries to the servers given with '--dns' from the container's
+# network namespace. (The container's resolv.conf lists them in '# ExtServers:' without 'host(...)';
+# dockerd queries the 'host(...)' servers from the host's network namespace.) The queries leave
+# through a bridge, whose only address is $QEMU_BRIDGE_IP, which the network does not route. The nat
+# rules match every query to port 53 that leaves a bridge from $QEMU_BRIDGE_IP, which only dockerd
+# sends, and give it the VM's address on that bridge, with a source port in $DNS_NAT_PORTS. The
+# bridge rules deliver the replies to the container, where conntrack reverses the source NAT.
+# $DNS_NAT_PORTS is above Linux's default range of ephemeral ports (32768-60999), so the VM's own
+# connections from the same address use other ports.
+DNS_NAT_PORTS="61000-65535"
+if [ "$RUNCVM_DNS" = "1" ]; then
+  for entry in "${DNS_NAT_IFS[@]}"; do
+    read -r dns_if dns_ip dns_mac <<<"$entry"
+    for proto in udp tcp; do
+      BRIDGE_RULES+=$'\n'$(divert "$dns_if" "$dns_ip" "$proto sport 53 $proto dport $DNS_NAT_PORTS" "Docker's DNS: deliver replies from --dns servers to the container" "$dns_mac")
+      NAT_POSTROUTING_RULES+=$'\n'"oifname \"br-$dns_if\" ip saddr $QEMU_BRIDGE_IP $proto dport 53 snat to $dns_ip:$DNS_NAT_PORTS comment \"Docker's DNS: send queries to --dns servers from the VM's address\""
+    done
+  done
 fi
 
 if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISPLAY"; then
@@ -464,6 +495,7 @@ table ip runcvm {
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
     oifname "br-$QEMU_BRIDGE_IF" ip saddr $QEMU_BRIDGE_IP tcp dport $SSHD_PORT snat to $RUNCVM_DNS_IP comment "docker exec: connect from the DNS address, whose replies the bridge rules divert"
+    $NAT_POSTROUTING_RULES
   }
 }
 table arp runcvm {
