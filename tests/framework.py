@@ -314,6 +314,28 @@ def pull_images(images):
     return missing
 
 
+# The name that dns_server's DNS server answers, and the address it gives.
+DNS_TEST_NAME = "dnstest.example"
+DNS_TEST_ADDR = "192.0.2.7"
+
+
+def dns_server(name, *opts):
+    """Start a plain container named 'name' that serves DNS on port 53, with 'docker run' options
+    'opts' (e.g. '--network', '--ip'). It runs the RunCVM package's dnsmasq, from /opt/runcvm, so
+    the test downloads nothing. It answers DNS_TEST_NAME with DNS_TEST_ADDR, and resolves no other
+    name. Registers the container for removal. Returns whether it started and answers."""
+    cleanup_container(name)
+    r = docker("run", "-d", "--name", name, *labels(), *opts,
+               "-v", "/opt/runcvm:/.runcvm/guest:ro", "alpine",
+               "/.runcvm/guest/usr/sbin/dnsmasq", "-C", "/dev/null", "-k", "-u", "root", "--no-resolv",
+               "--no-hosts", "--address=/%s/%s" % (DNS_TEST_NAME, DNS_TEST_ADDR))
+    if r.returncode != 0:
+        log("%s: docker run failed: %s" % (name, r.stdout.strip()))
+        return False
+    return wait_for("%s to answer DNS" % name, 30, lambda: DNS_TEST_ADDR in docker(
+        "exec", name, "nslookup", DNS_TEST_NAME, "127.0.0.1").stdout)
+
+
 def record_result(status, desc):
     """Record a sub-result (PASS, FAIL or SKIP) for the runner's TAP and JUnit output."""
     path = os.environ.get("RUNCVM_TEST_CHECKS")

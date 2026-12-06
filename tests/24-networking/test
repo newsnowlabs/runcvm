@@ -16,11 +16,17 @@
   plain container on the same network does. Where that container does not
   start or cannot, containers on that network have no internet access on
   this host, and those checks are skipped rather than failed.
+- On each network, the VM resolves a public name through the DNS servers in
+  its resolv.conf, wherever a plain container does (as above). On a custom
+  network, Docker's DNS sends the query to the host's servers: from the
+  container's network namespace, before Docker 28.
 - On a custom network, a VM given '--dns' resolves names through Docker's
-  DNS: a container's name, which Docker's DNS answers itself, and a public
-  name, which Docker's DNS sends to the '--dns' server from the container's
-  network namespace. The public name's check is skipped where a plain
-  container on the same network, with the same '--dns', cannot resolve it.
+  DNS: a container's name, which Docker's DNS answers itself, and other
+  names, which Docker's DNS sends to the '--dns' server from the container's
+  network namespace. With a local DNS server on the same network, it
+  resolves that server's test name. With '--dns=1.1.1.1', it resolves a
+  public name, wherever a plain container on the same network, with the
+  same '--dns', can.
 
 Network configurations RunCVM does not support (--network=host, or no
 default route) are not tested here. --network=host must not be run against
@@ -52,14 +58,16 @@ network = t.unique("net")
 t.docker("network", "create", *t.labels(), "--opt", "com.docker.network.driver.mtu=9000", network, check=True)
 t.cleanup_network(network)
 
-# Internet access: a DNS query straight to a public resolver, and a TCP connection to the registry
-# that RunCVM's CI pulls images from.
+# Internet access: a DNS query straight to a public resolver, a lookup through the DNS servers in the
+# VM's resolv.conf (on a custom network, RunCVM's DNS address, through Docker's DNS to the host's
+# servers), and a TCP connection to the registry that RunCVM's CI pulls images from.
 EGRESS = [
     ("DNS query to 1.1.1.1", ["nslookup", "ghcr.io", "1.1.1.1"]),
+    ("DNS lookup through the VM's DNS servers", ["nslookup", "ghcr.io"]),
     ("TCP connection to ghcr.io:443", ["sh", "-c", "nc -w 5 ghcr.io 443 </dev/null"]),
 ]
 
-# The server that 'case_dns_server' gives its Container/VM with '--dns', and a public name to look up.
+# The public server that 'case_dns_public' gives its Container/VM with '--dns', and a name to look up.
 DNS_SERVER = "1.1.1.1"
 PUBLIC_NAME = "ghcr.io"
 
@@ -155,33 +163,47 @@ def case_default_bridge():
     ] + off_network("default bridge", name, network) + internet("default bridge", name)
 
 
-def case_dns_server():
+def case_dns_local():
     """On a custom network, the VM's resolv.conf names RunCVM's DNS address, and dnsmasq forwards to
-    Docker's DNS. Docker's DNS answers container names itself, and sends other queries to the
-    '--dns' server."""
+    Docker's DNS. Docker's DNS answers container names itself, and sends other names to the '--dns'
+    server: here a local server on the same network."""
+    server = t.unique("dns-server")
+    if not t.dns_server(server, "--network", network):
+        return [("--dns, local server: the DNS server started", True, False)]
+    server_ip = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                         server).stdout.strip()
     peer = t.unique("dns-peer")
     t.cleanup_container(peer)
     t.docker("run", "-d", "--name", peer, *t.labels(), "--network", network, "alpine", "sleep", "600")
-    name = start("dns", "--network", network, "--dns", DNS_SERVER, "alpine", "sleep", "600")
+    name = start("dns-local", "--network", network, "--dns", server_ip, "alpine", "sleep", "600")
     if not name:
-        return [("--dns: Container/VM started", True, False)]
-    results = [("--dns: VM resolves a container's name", True, ok(name, "getent", "hosts", peer))]
+        return [("--dns, local server: Container/VM started", True, False)]
+    return [
+        ("--dns, local server: VM resolves a container's name", True, ok(name, "getent", "hosts", peer)),
+        ("--dns, local server: VM resolves a name through the --dns server", t.DNS_TEST_ADDR,
+         (ex(name, "getent", "hosts", t.DNS_TEST_NAME).split() or [""])[0]),
+    ]
 
-    desc = "--dns: VM resolves a public name through the --dns server"
+
+def case_dns_public():
+    """With a public '--dns' server, which Docker's DNS reaches through the container's default
+    route, the VM resolves a public name, wherever a plain container with the same '--dns' can."""
+    name = start("dns-public", "--network", network, "--dns", DNS_SERVER, "alpine", "sleep", "600")
+    desc = "--dns %s: VM resolves a public name" % DNS_SERVER
+    if not name:
+        return [("--dns %s: Container/VM started" % DNS_SERVER, True, False)]
     twin = t.unique("dns-twin")
     t.cleanup_container(twin)
     r = t.docker("run", "-d", "--name", twin, *t.labels(), "--network", network, "--dns", DNS_SERVER,
-                 "--dns-search=.", "alpine", "sleep", "600")
+                 "alpine", "sleep", "600")
     if r.returncode != 0 or not t.wait_for_exec(twin, BOOT_TIMEOUT):
-        results.append((desc, SKIP, "a plain container on the same network did not start"))
-    elif not ok(twin, "nslookup", PUBLIC_NAME):
-        results.append((desc, SKIP, "a plain container on the same network, with the same --dns, cannot resolve it"))
-    else:
-        results.append((desc, True, ok(name, "nslookup", PUBLIC_NAME)))
-    return results
+        return [(desc, SKIP, "a plain container on the same network did not start")]
+    if not ok(twin, "nslookup", PUBLIC_NAME):
+        return [(desc, SKIP, "a plain container on the same network, with the same --dns, cannot resolve it")]
+    return [(desc, True, ok(name, "nslookup", PUBLIC_NAME))]
 
 
-CASES = [case_custom_network, case_default_bridge, case_dns_server]
+CASES = [case_custom_network, case_default_bridge, case_dns_local, case_dns_public]
 
 for results in t.parallel(lambda f: f(), CASES):
     for desc, expected, actual in results:
