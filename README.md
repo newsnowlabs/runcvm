@@ -243,6 +243,8 @@ RunCVM comes packaged with all binaries and libraries it needs to run (including
 
 Stable RunCVM releases are continuously tested on x86-64 hosts with KVM running Ubuntu 24.04 LTS (Noble Numbat), with Docker's own packages (Docker Engine).
 
+RunCVM supports Docker Engine 26 and later. The integration tests run with the latest release of Docker Engine. Docker Engine 20.10 to 25 are not supported. The integration tests do not use them, but tests by hand found that RunCVM works with them.
+
 Experimental arm64 support is periodically tested with KVM on AWS Graviton instances, and on Macs with Apple M3 or later chips in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
 
 ### Podman support
@@ -252,6 +254,8 @@ RunCVM supports rootful Podman only. Rootless Podman is not supported.
 The integration tests are run with rootful Podman, running Ubuntu 24.04 LTS, on x86-64 hosts with KVM and on arm64 AWS Graviton bare-metal hosts with KVM. These Podman versions are tested:
 - 4.9.3, from Ubuntu's `podman` package;
 - 5.8 and 6.2, as static builds.
+
+RunCVM supports Podman 4.9 and later.
 
 To run a Container/VM, use `podman run --runtime=runcvm`. The installer registers RunCVM with Podman. See [Registering the runtime by hand](#registering-the-runtime-by-hand).
 
@@ -1255,7 +1259,7 @@ Sets the address, `169.254.53.53` by default, at which the VM reaches RunCVM's o
 - where the container's DNS server is Docker's embedded one (`127.0.0.11`, on Docker's user-defined networks), which only the container can reach, the VM's DNS server: the VM's `/etc/resolv.conf` names this address in its place, and `dnsmasq` in the container answers it, forwarding to Docker's DNS. Elsewhere, the VM's `/etc/resolv.conf` names the container's DNS servers unchanged, and the VM queries them directly: on Docker's default bridge network, and under Podman, whose DNS server on a user-defined network (`aardvark-dns`, at the network's gateway address) the VM reaches through the container's network, as it does the host's servers on Podman's default network;
 - the source address of `docker exec`'s connections to the VM's SSH server, so the VM sees each `docker exec` session as coming from this address, and replies to it.
 
-On a Docker user-defined network, Docker's DNS sends queries for names that it does not know to upstream servers. It sends some of them from the container's network namespace: queries to the servers given with `--dns`, and before Docker 28, queries to the host's servers too. RunCVM gives these queries the VM's address as their source, with a source port in the range 61000-65535. RunCVM delivers the replies, from source port 53 to those ports, to the container, not to the VM. A workload in the VM that listens on a port in that range does not receive packets from those servers' port 53. Where Docker's DNS sends no queries from the container's network namespace, RunCVM adds no such rules. This is the case with Docker 28 and later, for a Container/VM without `--dns`, where dockerd has no `--dns` setting of its own. With Linux's default range of ephemeral ports (`net.ipv4.ip_local_port_range`, 32768-60999), the VM's own connections do not use these ports.
+On a Docker user-defined network, Docker's DNS sends queries for names that it does not know to upstream servers. It sends some of them from the container's network namespace: queries to the servers given with `--dns`, and before Docker 28, queries to the host's servers too. RunCVM gives these queries the VM's address as their source, with a source port in the range 61000-65535. RunCVM delivers the replies, from source port 53 to those ports, to the container, not to the VM. From Docker 26, RunCVM finds these servers in the container's `/etc/resolv.conf`, and its rules apply only to them. Before Docker 26, `/etc/resolv.conf` does not identify the servers, so the rules apply to all servers. A workload in the VM that listens on a port in that range does not receive packets from those servers' port 53. Where Docker's DNS sends no queries from the container's network namespace, RunCVM adds no such rules. This is the case with Docker 28 and later, for a Container/VM without `--dns`, where dockerd has no `--dns` setting of its own. It is also the case under Podman, whose DNS server sends its queries from the host. With Linux's default range of ephemeral ports (`net.ipv4.ip_local_port_range`, 32768-60999), the VM's own connections do not use these ports.
 
 The default is link-local, so that the VM's traffic to it is never routed beyond the host, and lies outside the link-local addresses that cloud platforms and Kubernetes are known to use: notably `169.254.169.254`, the instance metadata address of AWS, Azure, Google Cloud, OpenStack and others (which on Google Cloud is also the VM's DNS server); AWS's other services in `169.254.169.0/24` and `169.254.170.0/24`; Scaleway's `169.254.42.42`; and Kubernetes NodeLocal DNSCache's `169.254.20.10`. Firewall rules in the VM that block one of those, as hardening against server-side request forgery commonly does, therefore leave RunCVM's DNS and `docker exec` working.
 
