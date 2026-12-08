@@ -21,10 +21,16 @@ RunCVM:
 
 ## Quick start
 
-Install RunCVM, on an x86-64 Linux host with Docker and KVM (see [System requirements](#system-requirements) and [Installation](#installation), including on [Google Cloud](#install-on-google-cloud), [AWS](#install-on-aws) and [Azure](#install-on-azure-untested); or, with a v2.0.0 pre-release, on arm64 hosts and [Macs with M3 or later chips](#macos-on-apple-silicon)):
+Install RunCVM, on an x86-64 or arm64 Linux host with Docker and KVM (see [System requirements](#system-requirements) and [Installation](#installation), including on [Google Cloud](#install-on-google-cloud), [AWS](#install-on-aws) and [Azure](#install-on-azure-untested), and on [Macs with M3 or later chips](#macos-on-apple-silicon)):
 
 ```sh
 curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo sh
+```
+
+On an arm64 host, install the most recent v2.0.0 pre-release instead. The latest stable release, v1.8.0, has no arm64 image:
+
+```sh
+curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh
 ```
 
 Launch a Container/VM, and see that it boots a kernel of its own, whatever the host's, with the CPUs and memory given by `--cpus` and `--memory`:
@@ -134,10 +140,9 @@ RunCVM suits workloads that need what a container cannot give them, a whole mach
 - **Very short-lived containers in large numbers.** Each Container/VM boots a kernel, taking a few seconds, and runs a VM of its own, sized by its memory and CPU limits.
 - **Workloads that rely on container features RunCVM does not provide**, such as adding networks to, or removing them from, a running Container/VM (`docker network connect` and `disconnect`): networks may be attached before a Container/VM starts, or while it is stopped. See [Features and limitations](#features-and-limitations).
 - **Hosts without KVM.** Without KVM, a Container/VM runs only under QEMU's software emulation, which is much slower, and only when allowed to (see [`RUNCVM_QEMU_ACCEL`](#runcvm_qemu_accel)).
-- **Rootless Podman, arm64 hosts and macOS.**
+- **Rootless Podman, and Macs with M1 or M2 chips.**
   - RunCVM supports rootful Podman only. Rootless Podman is not supported. See [Podman support](#podman-support).
-  - Support for arm64 hosts is experimental, in v2.0.0 pre-releases. This includes Macs with Apple M3 or later chips. See [System requirements](#system-requirements).
-  - Macs with M1 or M2 chips are not supported.
+  - Macs with M1 or M2 chips are not supported. See [macOS on Apple Silicon](#macos-on-apple-silicon).
 
 ## Contents
 
@@ -212,7 +217,7 @@ For example, RunCVM can launch [OpenWrt](#openwrt), and is 're-entrant', in the 
 - Improved security compared to the standard container runtime, and as much security as possible without compromising the simplicity of the implementation
 - Command-line and image-embedded options for customising the a container's VM specifications, devices, kernel
 - Intelligent kernel selection, according to the distribution used in the image being launched
-- No external dependencies, except for Docker/Podman and relevant Linux kernel modules (`kvm` and `tun`)
+- No external dependencies, except for Docker/Podman and the Linux kernel features listed in [System requirements](#system-requirements)
 - Support multiple Docker network interfaces attached to a container that is not running (created but not yet started, or stopped) using `docker run --network=<network>` and `docker network connect`
 - Dual-stack (IPv4 and IPv6) networking, where the host and Docker are already configured to support it
 
@@ -220,15 +225,14 @@ For example, RunCVM can launch [OpenWrt](#openwrt), and is 're-entrant', in the 
 
 Under way:
 
-- Native arm64 hosts, and with them Docker and Podman on macOS
 - Kubernetes pods as Container/VMs, through a containerd RuntimeClass
 - A stdio bridge for Container/VMs run without a terminal
 
 ## System requirements
 
-RunCVM should run on any amd64 (x86_64) hardware (or VM) running Linux Kernel >= 5.10, and that supports [KVM](https://www.linux-kvm.org/page/Main_Page) and [Docker](https://docker.com). So if your host can already run [KVM](https://www.linux-kvm.org/page/Main_Page) VMs and [Docker](https://docker.com) then it should run RunCVM. It is highly portable among Linux distributions and development platforms providing KVM, and can even be installed on [GitHub Codespaces](https://github.com/features/codespaces).
+RunCVM should run on any amd64 (x86_64) or arm64 (aarch64) hardware (or VM) running Linux Kernel >= 5.10, and that supports [KVM](https://www.linux-kvm.org/page/Main_Page) and [Docker](https://docker.com). So if your host can already run [KVM](https://www.linux-kvm.org/page/Main_Page) VMs and [Docker](https://docker.com) then it should run RunCVM. It is highly portable among Linux distributions and development platforms providing KVM, and can even be installed on [GitHub Codespaces](https://github.com/features/codespaces).
 
-Support for arm64 (aarch64) hosts is experimental. Stable releases publish images for amd64 only. v2.0.0 pre-releases publish images for both amd64 and arm64. The image tag `next` is always the most recent of them: to install it on either, pass the installer `REPO=newsnowlabs/runcvm:next` (see [Installation](#installation)). To move to a newer pre-release, run the installer again with `--pull`, which pulls `next` afresh rather than reinstalling the copy already on the host: `curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh -s -- --pull`. Each pre-release also has a tag of its own, `v2.0.0-pre<N>`, listed, with what it contains, on the [Releases](https://github.com/newsnowlabs/runcvm/releases) page. Alternatively, build RunCVM on the arm64 host and install that build (see [Building](#building)). CI builds RunCVM for arm64 on GitHub's arm64 runners, which lack KVM, and runs a smoke test of a few of its tests there under software emulation; where a runner has KVM, it runs the same tests as on x86-64. RunCVM detects the host's architecture when it creates a Container/VM; `--env=RUNCVM_QEMU_ARCH=<x86_64|arm64>` overrides it.
+Releases from v2.0.0 onwards, and their pre-releases, publish images for both amd64 and arm64. The installer installs the image for the host's architecture. Releases up to v1.8.0 publish images for amd64 only. Thus, on an arm64 host, install a v2.0.0 pre-release until v2.0.0 is released. The image tag `next` is always the most recent pre-release: to install it, pass the installer `REPO=newsnowlabs/runcvm:next` (see [Installation](#installation)). To move to a newer pre-release, run the installer again with `--pull`, which pulls `next` afresh rather than reinstalling the copy already on the host: `curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh -s -- --pull`. Each pre-release also has a tag of its own, `v2.0.0-pre<N>`, listed, with what it contains, on the [Releases](https://github.com/newsnowlabs/runcvm/releases) page. Alternatively, build RunCVM on the host and install that build (see [Building](#building)). RunCVM detects the host's architecture when it creates a Container/VM; `--env=RUNCVM_QEMU_ARCH=<x86_64|arm64>` overrides it.
 
 RunCVM has no other host dependencies, apart from Docker (or rootful Podman) and these features of the host's kernel, which the kernels of common distributions provide, built in or as modules that load on demand:
 - KVM: `kvm`, with `kvm_intel` or `kvm_amd` on x86_64 (on arm64, KVM is part of `kvm` itself);
@@ -239,19 +243,27 @@ RunCVM has no other host dependencies, apart from Docker (or rootful Podman) and
 
 RunCVM does not need the `br_netfilter` module; [docs/adr/0001-container-firewall-without-br-netfilter.md](docs/adr/0001-container-firewall-without-br-netfilter.md) records why, and how RunCVM would support a host whose kernel lacks bridge-family `nf_tables`.
 
+RunCVM works with Docker's default configuration. It also works with `"userland-proxy": false` in `/etc/docker/daemon.json`. With this setting, Docker 29 and later load the `br_netfilter` module on the host, and do not start if they cannot load it.
+
 RunCVM comes packaged with all binaries and libraries it needs to run (including its own QEMU binary).
 
-Stable RunCVM releases are continuously tested on x86-64 hosts with KVM running Ubuntu 24.04 LTS (Noble Numbat), with Docker's own packages (Docker Engine).
+RunCVM's CI runs the integration tests with KVM on hosts running Ubuntu 24.04 LTS (Noble Numbat), with Docker's own packages (Docker Engine):
 
-Experimental arm64 support is periodically tested with KVM on AWS Graviton instances, and on Macs with Apple M3 or later chips in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
+- x86-64: on GitHub's runners, which provide nested KVM, for each pull request and nightly.
+- arm64: on AWS Graviton bare-metal hosts, for each pull request and nightly. CI also builds RunCVM on GitHub's arm64 runners. These runners have no KVM, so CI runs only a smoke test there, under software emulation.
+
+RunCVM is also tested periodically on Macs with Apple M3 or later chips, in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
 
 ### Podman support
 
 RunCVM supports rootful Podman only. Rootless Podman is not supported.
 
 The integration tests are run with rootful Podman, running Ubuntu 24.04 LTS, on x86-64 hosts with KVM and on arm64 AWS Graviton bare-metal hosts with KVM. These Podman versions are tested:
-- 4.9.3, from Ubuntu's `podman` package;
-- 5.8 and 6.2, as static builds.
+- on each pull request without the label `ci:-podman`, 5.8, as a static build;
+- 4.9.3, from Ubuntu's `podman` package, which Ubuntu 24.04 LTS packages;
+- 5.4, 5.7 and 6.2, as static builds. Debian 13 packages 5.4. Ubuntu 26.04 LTS packages 5.7.
+
+The tests run under every version in each nightly run.
 
 To run a Container/VM, use `podman run --runtime=runcvm`. The installer registers RunCVM with Podman. See [Registering the runtime by hand](#registering-the-runtime-by-hand).
 
@@ -357,8 +369,6 @@ EOF
 gcloud compute instances create runcvm-vmx-test --zone=us-central1-a --machine-type=n2-highmem-2 --network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=default --metadata-from-file=startup-script=/tmp/startup-script.sh --no-restart-on-failure --maintenance-policy=TERMINATE --provisioning-model=SPOT --instance-termination-action=STOP  --no-service-account --no-scopes --create-disk=auto-delete=yes,boot=yes,image=debian-13-vmx,mode=rw,size=50,type=pd-ssd --no-shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring --labels=goog-ec-src=vm_add-gcloud --reservation-affinity=any
 ```
 
-RunCVM works with Docker's default configuration. It also works with `"userland-proxy": false` in `/etc/docker/daemon.json`, with which Docker (as of Docker 29) loads the `br_netfilter` module on the host, and does not start if it cannot; RunCVM itself does not need `br_netfilter`.
-
 ### Install on AWS
 
 The commands below can all be run in [AWS CloudShell](https://docs.aws.amazon.com/cloudshell/latest/userguide/welcome.html), the browser-based shell in the AWS console, which has the AWS CLI installed and signed in to your account, and uses the console's current region. Run there, the security group allows SSH from CloudShell, and the key pair file is kept in CloudShell's home directory, so the `ssh` command below works from CloudShell too.
@@ -377,6 +387,8 @@ SG=$(aws ec2 create-security-group --group-name runcvm-test --description runcvm
 aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 22 --cidr $(curl -s https://checkip.amazonaws.com)/32
 ```
 
+On arm64, use a Graviton bare-metal instance, such as `c6g.metal` or `c7g.metal`. Graviton instances do not support nested virtualisation.
+
 Launch an Ubuntu 24.04 LTS instance with nested virtualisation enabled, and a user-data script that installs Docker and RunCVM:
 
 ```console
@@ -389,6 +401,8 @@ EOF
 
 ID=$(aws ec2 run-instances --image-id resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --instance-type m8i.large --cpu-options "NestedVirtualization=enabled" --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=50,VolumeType=gp3}' --user-data file:///tmp/user-data.sh --key-name runcvm-test --security-group-ids $SG --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=runcvm-test}]' --query 'Instances[0].InstanceId' --output text)
 ```
+
+For a Graviton bare-metal instance, replace `amd64` with `arm64` in the image's path, replace the instance type, and remove `--cpu-options`. In the user-data script, also give the installer `REPO=newsnowlabs/runcvm:next` (see [System requirements](#system-requirements)).
 
 This launches the instance into the region's default VPC, whose subnets give instances a public IP address. In an account without a default VPC, or to use another subnet, add `--subnet-id <subnet>` and `--associate-public-ip-address` (and create the security group in that subnet's VPC with `--vpc-id`).
 
@@ -431,11 +445,11 @@ On either platform, once the first-boot script has finished (`cloud-init status 
 
 ### macOS on Apple Silicon
 
-Running RunCVM on macOS is experimental, as is arm64 support. On macOS, Docker runs in an arm64 Linux VM, such as one made from [Lima](https://lima-vm.io/)'s `docker-rootful` template, and RunCVM runs inside it as on any arm64 host: install a v2.0.0 pre-release, whose images include arm64 (see [System requirements](#system-requirements)), or build and install RunCVM within the VM. KVM acceleration needs nested virtualisation, so that the VM has `/dev/kvm`; Apple's Virtualization framework offers it on M3 and later chips, with macOS 15 or later.
+RunCVM runs on Macs with M3 or later chips. On macOS, Docker runs in an arm64 Linux VM, such as one made from [Lima](https://lima-vm.io/)'s `docker-rootful` template, and RunCVM runs inside it as on any arm64 host: install the most recent v2.0.0 pre-release in the VM (see [System requirements](#system-requirements)), or build and install RunCVM there. KVM acceleration needs nested virtualisation, so that the VM has `/dev/kvm`; Apple's Virtualization framework offers it on M3 and later chips, with macOS 15 or later.
 
 **Macs with M1 or M2 chips are not supported.** Their Linux VMs have no `/dev/kvm`, so Container/VMs there run only under software emulation (`--env=RUNCVM_QEMU_ACCEL=auto` or `tcg`), which is much slower.
 
-Quick start, on a Mac with an M3 or later chip and macOS 15 or later, installing the most recent v2.0.0 pre-release (`next`; see [System requirements](#system-requirements)):
+Quick start, on a Mac with an M3 or later chip and macOS 15 or later, installing the most recent v2.0.0 pre-release (`next`):
 
 ```console
 # Make and start a Linux VM named runcvm, with Docker, 4 CPUs, 8 GB and nested virtualisation, without Lima's interactive prompts
@@ -481,7 +495,7 @@ RunCVM aims to support each distribution's latest release and one or two before 
 | Fedora | 44 and 45: `fedora:44`, `fedora:45` | `fedora` | Fedora 45 | 7.3 | xz | all, once `kmod` is installed |
 | openSUSE Leap, openSUSE Tumbleweed | Leap 16.0 and 16.1: `opensuse/leap:16.0`, `opensuse/leap:16.1`; Tumbleweed, a rolling release: `opensuse/tumbleweed` | `opensuse` | openSUSE Leap 16.1 | 6.12 | xz (recompressed from openSUSE's zstd) | all, once `kmod` is installed |
 | Alpine Linux | 3.22, 3.23 and 3.24: `alpine:3.22`, `alpine:3.23`, `alpine:3.24` | `alpine` | Alpine Linux 3.24 (`linux-virt`) | 6.18 | gzip | all |
-| OpenWrt | 25.12.6, imported from OpenWrt's x86 rootfs, as OpenWrt publishes no container image | `openwrt` | Alpine Linux 3.24 (`linux-virt`) | 6.18 | none | all |
+| OpenWrt | 25.12.6, imported from OpenWrt's x86 rootfs, as OpenWrt publishes no container image; tested on x86-64 hosts only | `openwrt` | Alpine Linux 3.24 (`linux-virt`) | 6.18 | none | all |
 
 Each kernel comes from the release in the "Kernel built from" column, which stays fixed for a given RunCVM version: its series (as shown) does not change, and each build of RunCVM takes that release's newest kernel update (e.g. Debian 13's newest 6.12 kernel).
 
@@ -562,7 +576,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [-] `--dns=<IPv6 address>` is not supported: the VM's DNS requests are proxied via `dnsmasq` running in the container, whose own traffic reaches the network only over IPv4 (as with IPv4, the VM holds the container's Docker-assigned address, and the container has no IPv6 address or route of its own)
    - Execution environment
       - [+] `--user` (or `-u`) is supported
-      - [?] `--workdir` (or `-w`) is supported
+      - [+] `--workdir` (or `-w`) is supported
       - [+] `--env` (or `-e`), `--env-file` is supported
       - [+] `--entrypoint` is supported
       - [+] `--init` - is supported (but runs RunCVM's own VM init process rather than Docker's default, `tini`)
@@ -584,7 +598,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [-] Other container resource limit options such as (`--cpu-*`), block IO (`--blkio-*`), kernel memory (`--kernel-memory`) are unsupported or untested
    - Exit code
       - [+] Without `--init`, the entrypoint's exit status is the Container/VM's, as for a container (e.g. 127 where the entrypoint does not exist, and 128 plus the signal's number where a signal ends it): the entrypoint is the VM's PID 1, and RunCVM reads its exit status from the kernel's panic when PID 1 exits ("Attempted to kill init! exitcode=…"), which the kernel writes to a console of its own that QEMU saves in `/.runcvm/state/kernel.log` in the container. With [`RUNCVM_KERNEL_DEBUG=1`](#runcvm_kernel_debug), there is no such console, and without `--init` the entrypoint's exit status is not passed through (the kernel's panic, with the status, is shown on the console). With `--init`, the entrypoint is busybox init's child, and its exit status is passed through likewise: `runcvm-exit-watcher`, which RunCVM starts before the entrypoint, receives each process's exit from the kernel's process events connector (`CONFIG_PROC_EVENTS`, enabled in every kernel RunCVM bundles), and records the entrypoint's. (Releases before v2.0.0 pass the entrypoint's exit status through in neither mode: there, a workload sets the exit status only as below.)
-      - [+] Either way, a workload may set the exit status itself, by writing it to `/.runcvm/exitcode` (supported exit codes 0-255) or calling `/.runcvm/guest/sbin/qemu-exit <code>` (supported exit codes 0-127), which takes precedence. Both require the application to run as root, as `/.runcvm` is accessible only to root.
+      - [+] Either way, a workload may set the exit status itself, by writing it to `/.runcvm/exitcode` (supported exit codes 0-255) or calling `/.runcvm/guest/sbin/qemu-exit <code>`, which takes precedence. `qemu-exit` takes exit codes 0-127 on x86-64 and 0-255 on arm64. Both require the application to run as root, as `/.runcvm` is accessible only to root.
       - [+] RunCVM's own failures after the container starts have exit statuses of their own, which workloads seldom use, each with an error that starts "RunCVM: Error:" or "Error:". Errors that RunCVM finds when Docker creates the container (e.g. an invalid setting) make `docker run` exit with Docker's status 125 (Podman's 126 or 127), before the container starts.
          - **241**: a configuration that cannot work. The same command fails again until the configuration changes. Examples:
             - an invalid disk spec, or a disk whose filesystem cannot be mounted;
@@ -671,7 +685,7 @@ This table provides a high-level comparison of RunCVM and Kata across various fe
 |---------|--------|------|
 | **Methodology** | Boots VM from distribution kernels with container's filesystem directly mounted as root filesystem, using virtiofs. VM setup code and kernel modules are bind-mounted into the container. VM's PID1 runs setup code to reproduce the container's networking environment within the VM before executing the container's original entrypoint. | Boots VM from custom kernel with custom root disk image, mounts the virtiofsd-shared host container filesystem to a target folder and executes the container's entrypoint within a restricted namespace having chrooted to that folder. |
 | **Privileges/restrictions** | Container code has full root access to VM and its devices. It may run anything that runs in a VM, mounting filesystems, installing kernel modules, accessing devices. RunCVM helper processes are visible to `ps` etc. | Runs container code inside a VM namespace with restricted privileges. Use of mounts, kernel modules is restricted. Kata helper processes (like kata-agent and chronyd) are invisible to `ps`.|
-| **Kernels** | Launches stock Alpine, Debian, Ubuntu kernels. Kernel `/lib/modules` automatically mounted within VM. Install any needed modules without host reconfiguration. | Launches custom kernels. Kernel modules aren't mounted and need host reconfiguration to be installed. |
+| **Kernels** | Launches stock Debian, Ubuntu, AlmaLinux, Fedora, openSUSE and Alpine kernels. Kernel `/lib/modules` automatically mounted within VM. Install any needed modules without host reconfiguration. | Launches custom kernels. Kernel modules aren't mounted and need host reconfiguration to be installed. |
 | **Networking/DNS** | Docker container networking + internal/external DNS out-of-the-box. No support for `docker network connect/disconnect` | DNS issues presented: with custom network, external ping works, but DNS lookups fail both for internal docker hosts and external hosts.[^1] |
 | **Memory** | VM assigned and reports total memory as per `--memory <mem>` | VM total memory reported by `free` appears unrelated to `--memory <mem>` specified [^2] |
 | **CPUs** | VM assigned and reports CPUs as per `--cpus <cpus>` | CPUs must be hardcoded in Kata host config |
@@ -783,7 +797,7 @@ docker run --runtime=runcvm --mount=type=volume,src=mydocker1,dst=/var/lib/docke
 
 A Container/VM gives Docker a VM of its own, which makes it a disposable sandbox for testing, experimenting with or developing container runtimes: a broken runtime, kernel module or daemon configuration affects only that VM, not the host.
 
-This example builds an Ubuntu image running systemd and Docker, with three more runtimes installed: RunCVM itself, [gVisor](https://gvisor.dev/) and [Sysbox](https://github.com/nestybox/sysbox). It launches the image as a Container/VM and, inside it, runs a container with each runtime: under gVisor, the `hello-world` image; and under Sysbox and under RunCVM, an Alpine container that itself runs Docker, which runs `hello-world`. RunCVM inside RunCVM needs a host with nested virtualisation (on AMD hosts, replace `kvm_intel` with `kvm_amd`).
+This example builds an Ubuntu image running systemd and Docker, with three more runtimes installed: RunCVM itself, [gVisor](https://gvisor.dev/) and [Sysbox](https://github.com/nestybox/sysbox). It launches the image as a Container/VM and, inside it, runs a container with each runtime: under gVisor, the `hello-world` image; and under Sysbox and under RunCVM, an Alpine container that itself runs Docker, which runs `hello-world`. RunCVM inside RunCVM needs a host with nested virtualisation (on AMD hosts, replace `kvm_intel` with `kvm_amd`). The example installs amd64 packages of gVisor and Sysbox, so it runs on x86-64 hosts only.
 
 ```console
 cat <<EOF | docker build --tag=ubuntu-docker-runtimes -
@@ -845,7 +859,7 @@ docker run -d --runtime=runcvm -m 2g --name=vnc -p 5900:5900 ubuntu-x
 
 ### OpenWrt
 
-Launch [OpenWrt](https://openwrt.org/), with a port forward to its LuCI web UI on port 10080:
+Launch [OpenWrt](https://openwrt.org/), with a port forward to its LuCI web UI on port 10080. This example imports OpenWrt's x86 rootfs, so it runs on x86-64 hosts only:
 
 ```console
 docker import --change='ENTRYPOINT ["/sbin/init"]' https://downloads.openwrt.org/releases/25.12.6/targets/x86/generic/openwrt-25.12.6-x86-generic-rootfs.tar.gz openwrt-25.12.6 && \
@@ -1101,7 +1115,7 @@ By default, the list holds:
 | `xfs` | `mkfs.xfs`, from `xfsprogs` | `mkfs.xfs` rejects a disk smaller than 300M. |
 | `btrfs` | `mkfs.btrfs`, from `btrfs-progs` | `mkfs.btrfs` rejects a disk smaller than 114294784 bytes (109M). Formatted without subvolumes. |
 
-The VM's kernel must provide each filesystem used. RunCVM's Alpine, Debian, Ubuntu and OpenWrt kernels provide all three; its Oracle Linux kernel provides `ext4` and `xfs`, but not `btrfs`. A disk whose filesystem the kernel lacks stops the VM at boot, reporting the missing module.
+The VM's kernel must provide each filesystem used. Every kernel that RunCVM bundles provides all three. An in-image kernel can lack one. A disk whose filesystem the kernel lacks stops the VM at boot, reporting the missing module.
 
 #### Whole-root disks
 
@@ -1592,7 +1606,7 @@ To upgrade, follow this procedure:
 2. Rerun the installation command, which installs the latest release, or the release named in `REPO` (see [Installation](#installation)), and runs that release's own installer.
 3. Start any RunCVM containers.
 
-The installer reports the version it installed. To see the version installed later, run `cat /opt/runcvm/VERSION`, which gives the release's tag and commit, e.g. `v1.8.0 (2211e3e)`; for a build of other commits, see [Building](#building). Releases up to v1.8.0 install no `VERSION` file.
+The installer reports the version it installed. To see the version installed later, run `cat /opt/runcvm/VERSION`, which gives the release's tag and commit, e.g. `v2.0.0-pre9 (d60cda2)`; for a build of other commits, see [Building](#building). Releases up to v1.8.0 install no `VERSION` file.
 
 ## Building
 
@@ -1644,7 +1658,7 @@ In more detail, the RunCVM runtime `create` process:
    - Set the container env var `RUNCVM_CPUS` to the intended `--cpus` count so it can be passed to the VM
    - Extract and delete all requested tmpfs mounts (these will be independently mounted by the VM).
    - Add a bind mount from `/` to `/vm` that will recursively mount the following preceding mounts:
-      - A bind mount from `/opt/runcvm` on the host to `/opt/runcvm` in the container.
+      - A read-only bind mount from `/opt/runcvm` on the host to `/.runcvm/guest` in the container, inside the tmpfs below.
       - A tmpfs mounted at `/.runcvm`
    - Add a tmpfs at `/run` in the container only.
    - Map all requested bind mounts from their original mountpoint `<mnt>` to `/vm/<mnt>` (except where `<mnt>` is at or below `/disks`).
@@ -1759,7 +1773,14 @@ Without `--vm-cpus`, each Container/VM has as many CPUs as the host, and several
 
 `tests/run` (Python 3, standard library only) exits `0` if every selected test passed or was skipped, `1` if any failed or timed out, and `2` on a harness error (for example, no tests selected, an unknown requirement, or the Docker daemon or runtime not available). It writes per-test logs, `results.tap`, `junit.xml`, `results.json`, `summary.txt` and `status` to a results directory (`--results DIR`, default `${TMPDIR:-/tmp}/runcvm-tests/<run-id>`), each recording the version of the RunCVM package installed at `/opt/runcvm` (from its `VERSION` file), and removes any containers, networks and volumes a test leaves behind that carry the test's labels. Use `--runtime NAME` (or `RUNTIME`) to test a runtime other than `runcvm`.
 
-Each test is a directory under `tests/` containing an executable `test` file, in any language, which exits `0` to pass, `77` to skip (logging `SKIP: <reason>`), and any other code to fail. Optional files in the directory set its `tier` (`core`, the default, or `extended`), `timeout` (seconds; default 1800) and `requires` (any of `vm`, `kvm`, `ipv6` and `docker>=<major>.<minor>`; a test whose requirements are not met is skipped without running; `kvm` means VMs actually use KVM acceleration, and `docker>=29.0`, for example, that dockerd's version is at least 29.0).
+Each test is a directory under `tests/` containing an executable `test` file, in any language, which exits `0` to pass, `77` to skip (logging `SKIP: <reason>`), and any other code to fail. Optional files in the directory set its `tier` (`core`, the default, or `extended`), `timeout` (seconds; default 1800) and `requires`. The runner skips a test whose requirements are not met, without running it. The requirements are:
+
+- `vm`: real RunCVM Container/VMs, not a standard runtime under `--mock` (see [Developing the tests without KVM](#developing-the-tests-without-kvm-stand-in-mode));
+- `kvm`: VMs use KVM acceleration;
+- `ipv6`: dockerd can create an IPv6-enabled network;
+- `runcvm-package`: RunCVM's package is installed at `/opt/runcvm`;
+- `docker`: the engine is Docker, not Podman;
+- `docker>=<major>.<minor>`: dockerd's version is at least `<major>.<minor>`, e.g. `docker>=29.0`.
 
 Each `docker exec`, and each `docker run` not detached, that a test runs through the helpers (or through `docker` in a bash test) has a deadline, `RUNCVM_TEST_EXEC_TIMEOUT` (default 60 seconds, or 300 with `--accel tcg`), after which it fails with exit status 124, so that a hung command fails its check instead of holding the test until its time limit.
 
