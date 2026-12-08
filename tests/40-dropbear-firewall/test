@@ -14,10 +14,18 @@ uses for the interface, in turn: Docker's, and the locally administered 52:54:00
 from it. One is the VM's; the other belongs to the container, and frames addressed to it reach
 the container's IP stack, which routes them on to the VM. (Docker's gratuitous ARP for the
 container's address, sent from Docker's MAC, can point a host that already has an entry for the
-address at that MAC.) Through each MAC:
+address at that MAC.) The VM also adds a second address of its own, after it starts, which
+RunCVM's rules cannot know. Through each MAC, to each address:
 
 - the peer still cannot connect to port 22222;
 - the peer still reaches port 8080.
+
+A third Container/VM, without --init, is given a MAC that already starts 52:54:00, with
+--mac-address. RunCVM gives its bridge a MAC that starts 52:55:00, so that the two differ; the
+same checks apply through each.
+
+Each Container/VM runs with IPv4 forwarding on in the container's network namespace, so that the
+container routes these frames whatever the host's setting.
 """
 
 import os
@@ -42,19 +50,31 @@ t.docker("run", "-d", "--name", peer, *t.labels(), "--runtime=runc", "--cap-add=
          "alpine", "sleep", "600", check=True)
 
 
-def run(init):
-    label = "init" if init else "noinit"
+# A MAC that already starts 52:54:00, the prefix of the bridge's MAC that RunCVM derives
+GIVEN_MAC = "52:54:00:40:%02x:%02x" % (os.getpid() >> 8 & 0xff, os.getpid() & 0xff)
+CASES = (("no --init", False, None), ("--init", True, None),
+         ("no --init, --mac-address " + GIVEN_MAC, False, GIVEN_MAC))
+
+
+def run(case):
+    _, init, given_mac = case
+    label = ("init" if init else "noinit") + ("-mac" if given_mac else "")
     name = t.unique("vm-" + label)
     t.cleanup_container(name)
     results = {}
     r = t.docker("run", "-d", "--name", name, *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
-                 *(["--init"] if init else []), "--network", network, "alpine", "sh", "-c", LISTEN)
+                 *(["--init"] if init else []), *(["--mac-address", given_mac] if given_mac else []), "--sysctl", "net.ipv4.ip_forward=1", "--network", network,
+                 "alpine", "sh", "-c", LISTEN)
     if r.returncode != 0 or not t.wait_for_exec(name, BOOT_TIMEOUT):
         results["error"] = r.stdout + t.docker("logs", name).stdout
         return results
 
     address = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                        name).stdout.strip()
+    prefix = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPPrefixLen}}{{end}}",
+                      name).stdout.strip()
+    # A second address that the VM adds after it starts, in the network's subnet
+    address2 = address.rsplit(".", 1)[0] + "." + ("250" if not address.endswith(".250") else "249")
     # With --init, 'docker exec' can work before the workload is listening
     reply = {}
 
@@ -67,31 +87,45 @@ def run(init):
     results["dropbear-port"] = t.docker("exec", peer, "nc", "-z", "-w", "5", address,
                                         str(SSHD_PORT)).returncode
     results["exec"] = t.docker("exec", name, "echo", "exec-ok").stdout.strip()
+    r = t.docker("exec", name, "ip", "addr", "add", "%s/%s" % (address2, prefix), "dev", "eth0")
+    results["address2"] = r.returncode == 0
 
     # The peer sends to each MAC in turn: one is the VM's, the other the container's
     docker_mac = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.MacAddress}}{{end}}",
                           name).stdout.strip()
     results["macs"] = {}
-    for which, mac in (("Docker's MAC", docker_mac), ("the derived 52:54:00 MAC", "52:54:00" + docker_mac[8:])):
-        r = t.docker("exec", peer, "arp", "-s", address, mac)
-        if r.returncode != 0:
-            results["macs"][which] = {"error": r.stdout}
-            continue
-        try:
-            dropbear = t.docker("exec", peer, "nc", "-z", "-w", "5", address, str(SSHD_PORT)).returncode
-            # The workload's 'nc -l' restarts after each connection, so allow for a refused attempt
-            reply["text"] = ""
-            t.wait_for("%s's workload answering through %s" % (name, which), LISTEN_TIMEOUT,
-                       workload_answers)
-            results["macs"][which] = {"dropbear-port": dropbear, "workload-port": reply["text"]}
-        finally:
-            t.docker("exec", peer, "arp", "-d", address)
+    targets = [("the VM's address", address)]
+    if results["address2"]:
+        targets.append(("the address the VM added", address2))
+    bridge_prefix = "52:55:00" if docker_mac.lower().startswith("52:54:00") else "52:54:00"
+    results["docker-mac"] = docker_mac
+    for which, mac in (("Docker's MAC", docker_mac),
+                       ("the bridge's derived %s MAC" % bridge_prefix, bridge_prefix + docker_mac[8:])):
+        for what, target in targets:
+            key = "%s, %s" % (what, which)
+            r = t.docker("exec", peer, "arp", "-s", target, mac)
+            if r.returncode != 0:
+                results["macs"][key] = {"error": r.stdout}
+                continue
+            try:
+                dropbear = t.docker("exec", peer, "nc", "-z", "-w", "5", target, str(SSHD_PORT)).returncode
+                # The workload's 'nc -l' restarts after each connection, so allow for a refused attempt
+                text = {}
+
+                def workload_answers_at():
+                    text["v"] = t.docker("exec", peer, "nc", "-w", "5", target, "8080").stdout.strip()
+                    return text["v"] == "open"
+
+                t.wait_for("%s's workload answering at %s" % (name, key), LISTEN_TIMEOUT, workload_answers_at)
+                results["macs"][key] = {"dropbear-port": dropbear, "workload-port": text.get("v", "")}
+            finally:
+                t.docker("exec", peer, "arp", "-d", target)
     return results
 
 
-t.param("init", "no, yes")
-for init, results in zip((False, True), t.parallel(run, (False, True), remove=True)):
-    mode = "--init" if init else "no --init"
+t.param("cases", "; ".join(c[0] for c in CASES))
+for case, results in zip(CASES, t.parallel(run, CASES, remove=True)):
+    mode = case[0]
     if "error" in results:
         t.check("%s: Container/VM started" % mode, True, False)
         t.log(results["error"])
@@ -100,6 +134,9 @@ for init, results in zip((False, True), t.parallel(run, (False, True), remove=Tr
     t.check("%s: peer cannot connect to dropbear's port %d (nc exit status non-zero)" % (mode, SSHD_PORT),
             True, results["dropbear-port"] != 0)
     t.check("%s: docker exec works" % mode, "exec-ok", results["exec"])
+    t.check("%s: the VM adds a second address" % mode, True, results["address2"])
+    if case[2]:
+        t.check("%s: the interface has the given MAC" % mode, case[2], results["docker-mac"].lower())
     for which, mac_results in results["macs"].items():
         desc = "%s, peer sending to %s" % (mode, which)
         if "error" in mac_results:
