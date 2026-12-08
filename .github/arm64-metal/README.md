@@ -40,13 +40,13 @@ The job does not run for pull requests from forks. GitHub gives them no OIDC tok
 The tests run under each engine in turn, on the same host, as for `ci.yml`'s tests:
 
 - Docker: every run.
-- Ubuntu's Podman: nightly, on pull requests without `ci:-podman`, or by hand with the `podman`
-  input `system` or `all`.
-- Each static Podman build pinned in `tests/engines/podman/static-versions`: in Saturday's (UTC)
-  nightly run, on pull requests with `ci:podman:all` and without `ci:-podman`, or by hand with
-  the `podman` input `all`.
+- The static Podman build in the `pr` set of `tests/engines/podman/static-versions`: on pull
+  requests without `ci:-podman`, or by hand with the `podman` input `pr`.
+- Ubuntu's Podman and each static Podman build in `static-versions`: nightly, on pull requests
+  with `ci:podman:all` and without `ci:-podman`, or by hand with the `podman` input `all`.
+- Ubuntu's Podman alone: by hand with the `podman` input `system`.
 
-`launch`'s setting `PODMAN` (`none`, `system` or `all`) selects the Podman that the host
+`launch`'s setting `PODMAN` (`none`, `pr`, `system` or `all`) selects the Podman that the host
 installs. The results of each engine are in `results/<engine>`, and the job summary has a
 section for each engine.
 
@@ -280,10 +280,10 @@ scp -r -i $KEY ubuntu@<address>:results .   # each shard's results, in results/s
 .github/arm64-metal/launch teardown
 ```
 
-To run the tests under Podman too, give `launch launch` the setting `PODMAN=system` or
-`PODMAN=all`, and run `run-shards` once for each engine, with its own results directory: e.g.
-`ssh -i $KEY ubuntu@<address> RUNCVM_TEST_PODMAN=/usr/local/sbin/podman-6.2.0 bash -s -- 8
-/home/ubuntu/results/podman-6.2.0 --tier core --engine podman <.github/arm64-metal/run-shards`.
+To run the tests under Podman too, give `launch launch` the setting `PODMAN=pr`,
+`PODMAN=system` or `PODMAN=all`, and run `run-shards` once for each engine, with its own results directory: e.g.
+`ssh -i $KEY ubuntu@<address> RUNCVM_TEST_PODMAN=/usr/local/sbin/podman-5.8.10 bash -s -- 8
+/home/ubuntu/results/podman-5.8.10 --tier core --engine podman <.github/arm64-metal/run-shards`.
 
 SSH reaches the host only from the address `launch` saw as its own; where the launching host's
 outbound address varies (e.g. several gateways in turn), give the range in `SSH_CIDR`, e.g.

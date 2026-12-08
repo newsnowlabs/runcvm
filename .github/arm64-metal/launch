@@ -60,8 +60,9 @@
 #                  (default newsnowlabs/runcvm, main)
 #   PUBKEY         launch: the SSH public key the host accepts for user ubuntu  (required)
 #   PODMAN         launch: the Podman the host installs beside Docker, for tests/run --engine
-#                  podman: none; system (Ubuntu's podman package); or all (Ubuntu's, and each
-#                  static build that tests/engines/podman/install-static installs)  (default none)
+#                  podman: none; pr (the static build in the pr set of
+#                  tests/engines/podman/static-versions); system (Ubuntu's podman package); or
+#                  all (Ubuntu's, and each static build in static-versions)  (default none)
 #   SSH_CIDR       launch: the addresses SSH accepts     (default: this host's public address/32)
 #   IP, KEY        wait: the host's address, and the SSH private key's file     (required)
 #   WAIT_MINUTES   wait: how long to wait for the host's setup   (default 60)
@@ -81,7 +82,7 @@ MAX_MINUTES=${MAX_MINUTES:-120}
 ROOT_IOPS=${ROOT_IOPS:-16000}
 ROOT_THROUGHPUT=${ROOT_THROUGHPUT:-1000}
 PODMAN=${PODMAN:-none}
-case "$PODMAN" in none|system|all) : ;; *) echo "launch: PODMAN must be none, system or all" >&2; exit 2 ;; esac
+case "$PODMAN" in none|pr|system|all) : ;; *) echo "launch: PODMAN must be none, pr, system or all" >&2; exit 2 ;; esac
 GROUP=${GROUP:-manual}
 REAP=${REAP:-0}
 SKIP_REGIONS=${SKIP_REGIONS:-}
@@ -312,6 +313,9 @@ allow_ssh() { # region
 
 write_userdata() {
   UD=$(mktemp)
+  # PODMAN=pr installs only the static build in the pr set.
+  local static_set=
+  if [ "$PODMAN" = pr ]; then static_set="--set pr"; fi
   cat >"$UD" <<EOF
 #!/bin/bash
 # Builds and installs RunCVM at $REF, from $REPO, under the latest Docker release, with Podman
@@ -339,7 +343,7 @@ ls -l /dev/kvm
 # Ubuntu's Podman, before RunCVM's installer, which registers RunCVM with Podman where Podman is
 # installed. Short image names (e.g. alpine) resolve on Docker Hub, as under Docker.
 phase Podman
-if [ "$PODMAN" != none ]; then
+if [ "$PODMAN" = system ] || [ "$PODMAN" = all ]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y podman
   mkdir -p /etc/containers/registries.conf.d
   printf 'unqualified-search-registries = ["docker.io"]\\n' >/etc/containers/registries.conf.d/50-runcvm-ci-docker-io.conf
@@ -360,13 +364,13 @@ phase build
 phase install
 REPO=newsnowlabs/runcvm:ci ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
 docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
-if [ "$PODMAN" != none ]; then
+if [ "$PODMAN" = system ] || [ "$PODMAN" = all ]; then
   podman run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
 fi
 # The static Podman builds, each with its storage in /var/lib/containers, on the root volume.
 phase static Podman
-if [ "$PODMAN" = all ]; then
-  tests/engines/podman/install-static
+if [ "$PODMAN" = pr ] || [ "$PODMAN" = all ]; then
+  tests/engines/podman/install-static $static_set
   for w in /usr/local/sbin/podman-*; do
     \$w run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
   done
