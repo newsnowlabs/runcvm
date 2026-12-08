@@ -188,7 +188,13 @@ def check_by_name(desc, has_dns, probe):
 LAN_VNC = (
     "import socket, sys\n"
     "s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=8)\n"
-    "print(s.recv(11).decode('ascii', 'replace'))\n"
+    "data = b''\n"
+    "while len(data) < 11:\n"
+    "    chunk = s.recv(11 - len(data))\n"
+    "    if not chunk:\n"
+    "        break\n"
+    "    data += chunk\n"
+    "print(data.decode('ascii', 'replace'))\n"
 )
 
 
@@ -255,7 +261,7 @@ t.check("a DNS server starts on the macvlan network", True,
         t.dns_server(dns_server, "--network", network, "--ip", RUNC_DNS_IP))
 
 r = t.docker("run", "-d", "--name", vm, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
-             "--env=RUNCVM_DISPLAY_MODE=vnc", "--network", network, "--ip", VM_IP, "--dns", RUNC_DNS_IP,
+             "--env=RUNCVM_DISPLAY_MODE=vnc", "--env=RUNCVM_QEMU_VNC_DISPLAY=0", "--network", network, "--ip", VM_IP, "--dns", RUNC_DNS_IP,
              "alpine", "sleep", "3600")
 if not t.check("Container/VM starts on the macvlan network", 0, r.returncode):
     t.log(r.stdout)
