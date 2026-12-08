@@ -418,6 +418,9 @@ if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISP
 fi
 
 
+# The mark that the bridges' input hook gives frames from the network, for table 'inet runcvm'
+ROUTED_MARK=0x52434d00
+
 if ! nft -f - <<_EOF_
 table bridge runcvm {
   chain prerouting {
@@ -433,19 +436,28 @@ table bridge runcvm {
     oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
     $BRIDGE_FORWARD_RULES
   }
+  # Mark each frame that a bridge delivers up to the container from a port other than the VM's tap
+  # device, for the rule in table 'inet runcvm' below.
+  chain input {
+    type filter hook input priority filter; policy accept;
+    iifname != "tap-*" meta mark set $ROUTED_MARK comment "docker exec: mark frames from the network that reach the container's IP stack"
+  }
 }
 # A frame from another host can reach the container's IP stack instead of the VM: one addressed
 # to a MAC the container holds, such as the bridge's own. No ARP from RunCVM or Docker gives a
 # host that MAC for the VM's address, but a host can set it in its neighbour table. The
 # container's stack then routes the frame's packet on to the VM. That packet leaves the bridge
 # through its output hook, so the forward hook's rule above does not see it. This rule drops TCP
-# to dropbear's port in every packet that the container routes, IPv4 and IPv6, whatever its
-# destination: the VM can hold addresses that it adds after it starts. Other routed traffic is
-# not affected. 'docker exec' connects from this namespace, so the forward hook does not see it.
+# to dropbear's port in every such packet, IPv4 and IPv6, whatever its destination: the VM can
+# hold addresses that it adds after it starts. It matches only packets that the bridge's input
+# hook marked. With br_netfilter, the IP forward hook also sees frames that a bridge forwards,
+# such as the VM's own connections to port 22222 on other hosts; these do not pass the bridge's
+# input hook, so they are not marked. Other routed traffic is not affected. 'docker exec' connects
+# from this namespace, so the forward hook does not see it.
 table inet runcvm {
   chain forward {
     type filter hook forward priority filter; policy accept;
-    meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear, by a packet routed through the container"
+    meta mark $ROUTED_MARK meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear, by a packet routed through the container"
   }
 }
 table ip runcvm {
