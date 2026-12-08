@@ -16,6 +16,8 @@
   plain container on the same network does. Where that container does not
   start or cannot, containers on that network have no internet access on
   this host, and those checks are skipped rather than failed.
+- Over TCP too, the VM resolves a name through its DNS server, RunCVM's DNS
+  address, on a custom network with a local '--dns' server.
 - On each network, the VM resolves a public name through the DNS servers in
   its resolv.conf, wherever a plain container does (as above). On a custom
   network, Docker's DNS sends the query to the host's servers: from the
@@ -89,6 +91,17 @@ def ex(name, *cmd):
 
 def ok(name, *cmd):
     return t.docker("exec", name, *cmd).returncode == 0
+
+
+def tcp_dns_query(name):
+    """A shell command that sends a DNS query for name's IPv4 address over TCP to the first server
+    in the VM's resolv.conf, and prints the reply's bytes in hex."""
+    qname = b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\0"
+    msg = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + qname + b"\x00\x01\x00\x01"
+    msg = len(msg).to_bytes(2, "big") + msg
+    escaped = "".join("\\%03o" % b for b in msg)
+    return ("printf '%s' | nc -w 3 $(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf) 53 | od -An -tx1"
+            % escaped)
 
 
 def gateway_of(net):
@@ -182,6 +195,8 @@ def case_dns_local():
         ("--dns, local server: VM resolves a container's name", True, ok(name, "getent", "hosts", peer)),
         ("--dns, local server: VM resolves a name through the --dns server", t.DNS_TEST_ADDR,
          (ex(name, "getent", "hosts", t.DNS_TEST_NAME).split() or [""])[0]),
+        ("--dns, local server: VM resolves a name over TCP, through the --dns server", True,
+         "c0 00 02 07" in " ".join(ex(name, "sh", "-c", tcp_dns_query(t.DNS_TEST_NAME)).split())),
     ]
 
 
