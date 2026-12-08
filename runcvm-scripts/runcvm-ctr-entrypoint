@@ -199,10 +199,15 @@ do
   # that MAC, and announces it for the interface's address by gratuitous ARP as the container
   # starts. So every host on the network sends the VM's traffic to the VM itself. On a macvlan
   # network, the VM is then a full host on the LAN's layer-2 segment. The container's bridge
-  # carries a separate locally administered 52:54:00 MAC, derived from Docker's ($BR_MAC).
+  # carries a separate locally administered 52:54:00 MAC, derived from Docker's ($BR_MAC). Where
+  # Docker's MAC already starts 52:54:00 (e.g. one given with --mac-address), the bridge's starts
+  # 52:55:00, so that the two MACs differ.
   # Exception: a macvlan in passthru mode hands the VM the parent through a single macvlan. It
   # keeps its MAC for the container interface, and the VM gets the derived MAC.
   BR_MAC=$(busybox sed -r 's/^..:..:../52:54:00/' <<<"$DOCKER_IF_MAC")
+  if [ "${BR_MAC,,}" = "${DOCKER_IF_MAC,,}" ]; then
+    BR_MAC=$(busybox sed -r 's/^..:..:../52:55:00/' <<<"$DOCKER_IF_MAC")
+  fi
   VM_TAKES_IF_MAC=1
   VM_NIC_MAC="$DOCKER_IF_MAC"
   if [ "$DOCKER_IF_DRIVER" = "macvlan" ] && [ "$DOCKER_IF_DRIVER_MODE" = "passthru" ]; then
