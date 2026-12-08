@@ -24,11 +24,16 @@ A third Container/VM, without --init, is given a MAC that already starts 52:54:0
 --mac-address. RunCVM gives its bridge a MAC that starts 52:55:00, so that the two differ; the
 same checks apply through each.
 
+With Docker 28 and later, a further Container/VM's interface is named 'tap-lan', like one of
+RunCVM's own tap devices. Through each MAC, the peer still cannot connect to port 22222.
+
 Each Container/VM runs with IPv4 forwarding on in the container's network namespace, so that the
 container routes these frames whatever the host's setting.
 """
 
+import ipaddress
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -48,6 +53,14 @@ t.cleanup_container(peer)
 # NET_ADMIN lets the peer set its own neighbour entries (busybox 'arp -s').
 t.docker("run", "-d", "--name", peer, *t.labels(), "--runtime=runc", "--cap-add=NET_ADMIN", "--network", network,
          "alpine", "sleep", "600", check=True)
+
+
+def probe_works(name, target):
+    """Whether the probe that the dropbear checks use ('nc -z' from the peer) connects to the
+    workload's open port 8080 at target, so that its failure on port 22222 shows the port is closed.
+    The workload's 'nc -l' restarts after each connection, so allow for a refused attempt."""
+    return t.wait_for("%s: the peer's probe connecting to port 8080 at %s" % (name, target), LISTEN_TIMEOUT,
+                      lambda: t.docker("exec", peer, "nc", "-z", "-w", "5", target, "8080").returncode == 0)
 
 
 # A MAC that already starts 52:54:00, the prefix of the bridge's MAC that RunCVM derives
@@ -73,10 +86,12 @@ def run(case):
                        name).stdout.strip()
     prefix = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPPrefixLen}}{{end}}",
                       name).stdout.strip()
-    # A second address that the VM adds after it starts, in the network's subnet. Each Container/VM
-    # derives its own from its address, as the cases run at once on one network.
-    head, last = address.rsplit(".", 1)
-    address2 = "%s.%d" % (head, (int(last) + 100) % 254 + 1)
+    # A second address that the VM adds after it starts, in the network's subnet, whatever its size:
+    # the VM's address mirrored from the top of the subnet. Each Container/VM derives its own from its
+    # address, as the cases run at once on one network.
+    net = ipaddress.ip_interface("%s/%s" % (address, prefix)).network
+    mirror = int(net.broadcast_address) - (int(ipaddress.ip_address(address)) - int(net.network_address))
+    address2 = str(ipaddress.ip_address(mirror if mirror != int(ipaddress.ip_address(address)) else mirror - 1))
     # With --init, 'docker exec' can work before the workload is listening
     reply = {}
 
@@ -88,6 +103,7 @@ def run(case):
     results["workload-port"] = reply["text"]
     results["dropbear-port"] = t.docker("exec", peer, "nc", "-z", "-w", "5", address,
                                         str(SSHD_PORT)).returncode
+    results["probe"] = probe_works(name, address)
     results["exec"] = t.docker("exec", name, "echo", "exec-ok").stdout.strip()
     r = t.docker("exec", name, "ip", "addr", "add", "%s/%s" % (address2, prefix), "dev", "eth0")
     results["address2"] = r.returncode == 0
@@ -119,7 +135,8 @@ def run(case):
                     return text["v"] == "open"
 
                 t.wait_for("%s's workload answering at %s" % (name, key), LISTEN_TIMEOUT, workload_answers_at)
-                results["macs"][key] = {"dropbear-port": dropbear, "workload-port": text.get("v", "")}
+                results["macs"][key] = {"dropbear-port": dropbear, "workload-port": text.get("v", ""),
+                                        "probe": probe_works(name, target)}
             finally:
                 t.docker("exec", peer, "arp", "-d", target)
     return results
@@ -133,6 +150,7 @@ for case, results in zip(CASES, t.parallel(run, CASES, remove=True)):
         t.log(results["error"])
         continue
     t.check("%s: peer reaches the workload's port 8080" % mode, "open", results["workload-port"])
+    t.check("%s: the peer's probe connects to the workload's port 8080" % mode, True, results["probe"])
     t.check("%s: peer cannot connect to dropbear's port %d (nc exit status non-zero)" % (mode, SSHD_PORT),
             True, results["dropbear-port"] != 0)
     t.check("%s: docker exec works" % mode, "exec-ok", results["exec"])
@@ -145,8 +163,41 @@ for case, results in zip(CASES, t.parallel(run, CASES, remove=True)):
             t.check("%s: peer sets its neighbour entry for the VM's address" % desc, True, False)
             t.log(mac_results["error"])
             continue
+        t.check("%s: the peer's probe connects to the workload's port 8080" % desc, True, mac_results["probe"])
         t.check("%s: peer cannot connect to dropbear's port %d" % (desc, SSHD_PORT),
                 True, mac_results["dropbear-port"] != 0)
         t.check("%s: peer reaches the workload's port 8080" % desc, "open", mac_results["workload-port"])
+
+# A container interface named like one of RunCVM's tap devices. Docker 28 and later can name an
+# endpoint's interface (driver option com.docker.network.endpoint.ifname).
+version = t.docker("version", "--format", "{{.Server.Version}}").stdout.strip() if t.ENGINE == "docker" else ""
+m = re.match(r"(\d+)\.", version)
+if not m or int(m.group(1)) < 28:
+    t.skip_check("interface named 'tap-lan': peer cannot connect to dropbear's port", "needs Docker 28 or later")
+else:
+    vm_tap = t.unique("vm-tapname")
+    t.cleanup_container(vm_tap)
+    r = t.docker("run", "-d", "--name", vm_tap, *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
+                 "--sysctl", "net.ipv4.ip_forward=1",
+                 "--network", "name=%s,driver-opt=com.docker.network.endpoint.ifname=tap-lan" % network,
+                 "alpine", "sh", "-c", LISTEN)
+    if t.check("interface named 'tap-lan': Container/VM starts", True,
+               r.returncode == 0 and t.wait_for_exec(vm_tap, BOOT_TIMEOUT)):
+        tap_addr = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                            vm_tap).stdout.strip()
+        tap_mac = t.docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.MacAddress}}{{end}}",
+                           vm_tap).stdout.strip()
+        for which, mac in (("Docker's MAC", tap_mac), ("the derived 52:54:00 MAC", "52:54:00" + tap_mac[8:])):
+            desc = "interface named 'tap-lan', peer sending to %s" % which
+            t.docker("exec", peer, "arp", "-s", tap_addr, mac)
+            try:
+                t.check("%s: the peer's probe connects to the workload's port 8080" % desc, True,
+                        probe_works(vm_tap, tap_addr))
+                t.check("%s: peer cannot connect to dropbear's port %d" % (desc, SSHD_PORT), True,
+                        t.docker("exec", peer, "nc", "-z", "-w", "5", tap_addr, str(SSHD_PORT)).returncode != 0)
+            finally:
+                t.docker("exec", peer, "arp", "-d", tap_addr)
+    else:
+        t.log(r.stdout + t.docker("logs", vm_tap).stdout)
 
 t.finish()
