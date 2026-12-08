@@ -567,6 +567,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [+] Multiple network interfaces - when attached via `docker run --network`, or via `docker network connect` to a container that is not running (created but not yet started, or stopped) - are supported (including `scope=overlay` networks and those with multiple subnets); likewise, `docker network disconnect` on a container that is not running takes effect when it next starts
       - [+] `macvlan` networks are supported, in `bridge` mode (the default) and `passthru` mode, giving the Container/VM its own MAC address on the physical LAN; see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
       - [-] `ipvlan` networks are not supported: the Container/VM is rejected when it starts (ipvlan has no MAC of its own and the kernel does not allow it as a bridge port); see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
+      - [-] Stacked VLAN tags (802.1ad, or two 802.1Q tags) on the VM's network interfaces are not supported: RunCVM does not forward frames with such tags to the VM, as its firewall cannot find their TCP header. A single 802.1Q tag works
       - [+] `--publish` (or `-p`) is supported
       - [+] `--dns`, `--dns-option`, `--dns-search` are supported
       - [+] `--ip` is supported

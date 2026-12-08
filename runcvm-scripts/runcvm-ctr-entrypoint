@@ -521,10 +521,14 @@ table bridge runcvm {
   # The VM's dropbear, which serves 'docker exec', listens on every address of the VM: drop TCP to
   # its port in every frame bridged to the VM, on any of its networks, so that other containers and
   # hosts cannot reach it. 'docker exec' connects from this namespace, so its frames leave each
-  # bridge through its output hook, not its forward hook.
+  # bridge through its output hook, not its forward hook. That rule finds the TCP header under one
+  # 802.1Q tag, but not under an 802.1ad tag or under two stacked tags, so frames with those tags are
+  # not forwarded to the VM: a VM cannot use stacked VLANs on its network interface.
   chain forward {
     type filter hook forward priority filter; policy accept;
     oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
+    oifname "tap-*" ether type 8021ad drop comment "docker exec: forward to the VM no frame with an 802.1ad tag, under which the rule above cannot find TCP"
+    oifname "tap-*" vlan type { 8021q, 8021ad } drop comment "docker exec: forward to the VM no frame with stacked VLAN tags, under which the rule above cannot find TCP"
     $BRIDGE_FORWARD_RULES
   }
   # Mark each frame that a bridge delivers up to the container from a port other than the VM's tap
