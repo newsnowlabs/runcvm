@@ -16,8 +16,9 @@ The image runs in _dev mode_ when launched with no arguments: a long-lived L1 fo
 
 The image is published on GitHub's container registry as `ghcr.io/newsnowlabs/runcvm/images/test-l1`, with these tags:
 
-- `<release>`, e.g. `v1.8.0`: the RunCVM release preinstalled;
-- `latest`: published alongside a release's tag, so the most recent of those;
+- `<release>`, e.g. `v2.0.0` or `v2.0.0-pre10`: the RunCVM release or pre-release preinstalled;
+- `latest`: the most recent release;
+- `next`: the most recent pre-release;
 - `sha-<commit>`: the repository commit (its first 12 hex digits) each image was built from.
 
 Each image's labels name its commit (`org.opencontainers.image.revision`) and the RunCVM image preinstalled (`io.github.newsnowlabs.runcvm.image`). Published images do not include [Claude Code](#claude-code).

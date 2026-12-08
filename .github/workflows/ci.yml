@@ -14,16 +14,17 @@
 #   the AWS job where earlier runs on the pull request's head commit (e.g. by hand, while it was
 #   a draft) passed them: see the engines job.
 # - A pull request's run, by default, runs the core tier:
-#   - on amd64, in the GH test jobs, under Docker and under the runner's rootful Podman
-#     (tests/run --engine podman);
-#   - on arm64, in the AWS job, under Docker and Podman;
+#   - on amd64, in the GH test jobs, under Docker and under the static Podman build in the pr set
+#     of tests/engines/podman/static-versions (rootful, tests/run --engine podman);
+#   - on arm64, in the AWS job, under Docker and that Podman;
 #   - on arm64, in the GH arm64 job, under Docker alone.
 #   A pull request from a fork does not run the AWS job, because GitHub gives it no OIDC token.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
 #   - ci:extended  runs the extended tier (tests/run --tier extended) in place of the core tier.
 #   - ci:all       runs every tier (tests/run --tier all); it takes precedence over ci:extended.
-#   - ci:podman:all  also runs the tests under each static Podman build pinned in
+#   - ci:podman:all  runs the tests under every Podman that the nightly run tests: the runner's
+#                  (Ubuntu's package) and each static build in
 #                  tests/engines/podman/static-versions, on amd64 and on arm64.
 #   - ci:-podman   runs the tests under Docker alone; it takes precedence over ci:podman:all.
 #   - ci:-amd64    runs no GH amd64 job (selftest, build or test).
@@ -31,18 +32,17 @@
 #   Adding ci:extended, ci:all or ci:podman:all, or removing ci:skip or ci:-podman, runs the jobs
 #   that the labels then select. Removing ci:-amd64 runs the GH amd64 jobs, and removing
 #   ci:-arm64 the arm64 jobs. Other label changes run nothing.
-# - Nightly, on main, the GH jobs and the AWS job: every tier, under Docker and under the
-#   runner's Podman, and on Saturdays (UTC) under each static Podman build too, with a build that
-#   uses no
-#   cached layers and pulls its base images afresh, so that changes upstream (Alpine, Docker,
+# - Nightly, on main, the GH jobs and the AWS job: every tier, under Docker, the runner's
+#   Podman and each static Podman build, with a build that uses no cached layers and pulls its
+#   base images afresh, so that changes upstream (Alpine, Docker,
 #   the kernels' packages) that break the build or the tests show up without a commit here.
 #   GitHub disables a public repository's scheduled workflows after 60 days without activity
 #   in it, and emails before doing so; the Actions tab re-enables them. GitHub sends a scheduled
 #   run's failure notices to whoever last changed the schedule.
 # - By hand (workflow_dispatch), on any branch: the hosts input chooses the GH jobs, the AWS job
 #   or both; the tests input gives tests/run's arguments, podman also runs them under the
-#   runner's Podman (system) or under it and each static Podman build (all), and fresh_build
-#   builds as the nightly run does.
+#   static Podman build in the pr set (pr), the runner's Podman (system), or the runner's and
+#   each static build (all), and fresh_build builds as the nightly run does.
 # Drafts and labels act through the jobs' if: conditions, not through event filters: if CI
 # becomes a required status check, a skipped job counts as passing, whereas a run that an event
 # filter prevents leaves the check pending and blocks merging. The Markdown paths filter and
@@ -96,10 +96,11 @@ on:
         default: --tier core
       podman:
         description: >-
-          also run the tests under rootful Podman: the runner's (system), or the runner's and each
-          static build in tests/engines/podman/static-versions (all)
+          also run the tests under rootful Podman: the static build in the pr set of
+          tests/engines/podman/static-versions (pr), the runner's (system), or the runner's and
+          each static build (all)
         type: choice
-        options: [none, system, all]
+        options: [none, pr, system, all]
         default: none
       fresh_build:
         description: build without cached layers, pulling base images afresh (as nightly)
@@ -224,11 +225,13 @@ jobs:
 
   # The engines that the test job runs the tests under, as a JSON list for its matrix:
   # - docker, always;
-  # - podman (the runner's Podman): nightly, on pull requests without ci:-podman, or by hand with
-  #   the podman input system or all;
-  # - podman-<version> for each static Podman build in tests/engines/podman/static-versions: on
-  #   Saturday's (UTC) nightly run, on pull requests with ci:podman:all and without ci:-podman, or
-  #   by hand with the podman input all.
+  # - podman (the runner's Podman): nightly, on pull requests with ci:podman:all and without
+  #   ci:-podman, or by hand with the podman input system or all;
+  # - podman-<version> for each static Podman build in tests/engines/podman/static-versions:
+  #   nightly, on pull requests with ci:podman:all and without ci:-podman, or by hand with the
+  #   podman input all;
+  # - podman-<version> for the static build in the pr set alone: on pull requests with neither
+  #   ci:-podman nor ci:podman:all, or by hand with the podman input pr.
   # When a pull request is marked ready for review, it also finds whether earlier runs on the pull
   # request's head commit (e.g. by hand, while it was a draft) passed the GH jobs this run would
   # run, and the AWS job (.github/ci-covered); each that they did is skipped.
@@ -266,19 +269,23 @@ jobs:
           LABEL_NO_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:-podman') }}
           LABEL_PODMAN_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman:all') }}
         run: |
-          system='' static=''
-          if [ "$EVENT" = schedule ] || [ "$PODMAN_INPUT" = system ] || [ "$PODMAN_INPUT" = all ] ||
-             { [ "$EVENT" = pull_request ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
-            system=1
-          fi
-          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$PODMAN_INPUT" = all ] ||
-             { [ "$EVENT" = pull_request ] && [ "$LABEL_PODMAN_ALL" = true ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
-            static=1
+          podman=none
+          if [ "$EVENT" = pull_request ] && [ "$LABEL_NO_PODMAN" != true ]; then
+            podman=pr
+            [ "$LABEL_PODMAN_ALL" = true ] && podman=all
+          elif [ "$EVENT" = schedule ]; then
+            podman=all
+          elif [ -n "$PODMAN_INPUT" ]; then
+            podman=$PODMAN_INPUT
           fi
           engines=(docker)
-          [ -n "$system" ] && engines+=(podman)
-          if [ -n "$static" ]; then
-            for v in $(tests/engines/podman/install-static --list); do
+          case "$podman" in
+            pr) sets=(--set pr) ;;
+            system) engines+=(podman) ;;
+            all) engines+=(podman); sets=() ;;
+          esac
+          if [ "$podman" = pr ] || [ "$podman" = all ]; then
+            for v in $(tests/engines/podman/install-static --list "${sets[@]}"); do
               engines+=("podman-$v")
             done
           fi
@@ -623,8 +630,9 @@ jobs:
           role-duration-seconds: 10800
           aws-region: us-east-1
 
-      # PODMAN, for launch: none, system or all. ENGINES: the engines to run the tests under, in
-      # turn: docker, podman (Ubuntu's) and podman-<version> for each static build.
+      # PODMAN, for launch: none, pr, system or all, as the engines job chooses. ENGINES: the
+      # engines to run the tests under, in turn: docker, podman (Ubuntu's) and podman-<version>
+      # for each static build that PODMAN installs.
       - name: Engines
         env:
           EVENT: ${{ github.event_name }}
@@ -633,18 +641,22 @@ jobs:
           LABEL_PODMAN_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman:all') }}
         run: |
           podman=none
-          if [ "$EVENT" = schedule ] || [ "$PODMAN_INPUT" = system ] ||
-             { [ "$EVENT" = pull_request ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
-            podman=system
-          fi
-          if { [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 6 ]; } || [ "$PODMAN_INPUT" = all ] ||
-             { [ "$EVENT" = pull_request ] && [ "$LABEL_PODMAN_ALL" = true ] && [ "$LABEL_NO_PODMAN" != true ]; }; then
+          if [ "$EVENT" = pull_request ] && [ "$LABEL_NO_PODMAN" != true ]; then
+            podman=pr
+            [ "$LABEL_PODMAN_ALL" = true ] && podman=all
+          elif [ "$EVENT" = schedule ]; then
             podman=all
+          elif [ -n "$PODMAN_INPUT" ]; then
+            podman=$PODMAN_INPUT
           fi
           engines=docker
-          [ "$podman" != none ] && engines+=" podman"
-          if [ "$podman" = all ]; then
-            for v in $(tests/engines/podman/install-static --list); do
+          case "$podman" in
+            pr) sets=(--set pr) ;;
+            system) engines+=" podman" ;;
+            all) engines+=" podman"; sets=() ;;
+          esac
+          if [ "$podman" = pr ] || [ "$podman" = all ]; then
+            for v in $(tests/engines/podman/install-static --list "${sets[@]}"); do
               engines+=" podman-$v"
             done
           fi
