@@ -162,6 +162,13 @@ ip -N -json route show | jq -r '.[] | select(.scope != "253" and .dst != "defaul
 # the kernel when the VM brings up its interface.
 ip -N -6 -json route show | jq -r '.[] | select(.protocol != "2" and .dst != "default" and .dst != "fe80::/64") | "\(.dst) \(.gateway) \(.dev)"' >/.runcvm/network/routes6
 
+# The names of the VM's tap devices, one for each interface, for the firewall rules below. The rules
+# name them exactly, not by a 'tap-*' pattern, as a container interface can itself have such a name.
+TAP_IFS=()
+
+# The MACs of the VM's network interfaces, one for each interface
+VM_NIC_MACS=()
+
 # The interfaces for the rules for Docker's DNS queries, below
 DNS_NAT_IFS=()
 # The macvlan interfaces for the ARP rules for the container's own traffic, below
@@ -171,6 +178,7 @@ for if in $(ip -json link show | jq -r '.[] | .ifname')
 do
 
   [ "$if" = "lo" ] && continue
+  TAP_IFS+=("\"tap-$if\"")
 
   read -r DOCKER_IF_IP DOCKER_IF_IP_NETPREFIX DOCKER_IF_MAC DOCKER_IF_MTU < \
     <(ip -json addr show "$if" | jq -r '.[0] as $l | first($l.addr_info[] | select(.family=="inet")) as $a | [$a.local, $a.prefixlen, $l.address, $l.mtu] | @tsv')
@@ -219,6 +227,14 @@ do
     VM_TAKES_IF_MAC=0
     VM_NIC_MAC="$BR_MAC"
   fi
+
+  # The VM finds each of its NICs by its MAC, so no two may share one. Two networks can give the
+  # container the same MAC (e.g. with --mac-address on each).
+  if [[ " ${VM_NIC_MACS[*],,} " == *" ${VM_NIC_MAC,,} "* ]]; then
+    echo "RunCVM: Error: interface '$if' would give the VM a second network interface with MAC $VM_NIC_MAC; the VM needs a different MAC on each network interface: give each network a different MAC address" >&2
+    exit $EXIT_CONFIG_ERROR
+  fi
+  VM_NIC_MACS+=("$VM_NIC_MAC")
 
   # The interface's name, the VM's address on it, and the MAC that its bridge delivers up to the
   # container (the bridge's own MAC where the VM takes the interface's MAC, the interface's MAC
@@ -446,13 +462,14 @@ fi
 # - Docker 28 and later list the upstream servers in '# ExtServers:', and mark with 'host(...)'
 #   those that dockerd queries from the host's network namespace (the host's own servers). It
 #   queries the others (from '--dns', or dockerd's own '--dns') from the container's.
-# - Docker 26 and 27 list them all in '# ExtServers:', unmarked, and query them all from the
-#   container's network namespace.
+# - Docker 26 and 27 list them all in '# ExtServers:', and query them from the container's network
+#   namespace, except a loopback server (e.g. 127.0.0.53), which they mark 'host(...)'.
 # - Earlier versions write no '# ExtServers:' line, and query every upstream server from the
 #   container's network namespace.
 # Docker writes the servers as one bracketed list, separated by spaces. So the rules match the
 # unmarked IPv4 servers in that list; where there is no such line, they match any server; and where
-# every server is marked, there are no rules.
+# every server is marked, there are no rules. Docker 28 and later also write no such line where
+# Docker's DNS has no upstream server; the rules then match any server, but no query uses them.
 DNS_NAT_PORTS="61000-65535"
 DNS_NAT_SERVERS=""
 DNS_NAT=0
@@ -505,8 +522,12 @@ if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISP
 fi
 
 
-# The mark that the bridges' input hook gives frames from the network, for table 'inet runcvm'
-ROUTED_MARK=0x52434d00
+# The VM's tap devices, as an nft set
+TAP_SET="{ $(IFS=,; echo "${TAP_IFS[*]}") }"
+
+# The mark bit that the bridges' input hook sets in frames from the network, for table 'inet
+# runcvm'. The rules set and test this bit only, and keep the rest of the mark.
+ROUTED_MARK=0x00800000
 
 if ! nft -f - <<_EOF_
 table bridge runcvm {
@@ -524,14 +545,14 @@ table bridge runcvm {
   # bridge through its output hook, not its forward hook.
   chain forward {
     type filter hook forward priority filter; policy accept;
-    oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
+    oifname $TAP_SET meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
     $BRIDGE_FORWARD_RULES
   }
   # Mark each frame that a bridge delivers up to the container from a port other than the VM's tap
   # device, for the rule in table 'inet runcvm' below.
   chain input {
     type filter hook input priority filter; policy accept;
-    iifname != "tap-*" meta mark set $ROUTED_MARK comment "docker exec: mark frames from the network that reach the container's IP stack"
+    iifname != $TAP_SET meta mark set meta mark or $ROUTED_MARK comment "docker exec: mark frames from the network that reach the container's IP stack"
   }
 }
 # A frame from another host can reach the container's IP stack instead of the VM: one addressed
@@ -548,7 +569,7 @@ table bridge runcvm {
 table inet runcvm {
   chain forward {
     type filter hook forward priority filter; policy accept;
-    meta mark $ROUTED_MARK meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear, by a packet routed through the container"
+    meta mark and $ROUTED_MARK == $ROUTED_MARK meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear, by a packet routed through the container"
   }
 }
 table ip runcvm {
@@ -570,7 +591,7 @@ table arp runcvm {
 }
 _EOF_
 then
-  echo "RunCVM: Error: could not install RunCVM's firewall rules in the container (nft's error is above); RunCVM needs nf_tables with bridge, ARP and NAT support in the host's kernel (and nft_meta_bridge, where the kernel builds it as a module)" >&2
+  echo "RunCVM: Error: could not install RunCVM's firewall rules in the container (nft's error is above); RunCVM needs nf_tables with bridge, ARP, inet and NAT support in the host's kernel (and nft_meta_bridge, where the kernel builds it as a module)" >&2
   exit $EXIT_CONFIG_ERROR
 fi
 
