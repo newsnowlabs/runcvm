@@ -452,13 +452,14 @@ fi
 # - Docker 28 and later list the upstream servers in '# ExtServers:', and mark with 'host(...)'
 #   those that dockerd queries from the host's network namespace (the host's own servers). It
 #   queries the others (from '--dns', or dockerd's own '--dns') from the container's.
-# - Docker 26 and 27 list them all in '# ExtServers:', unmarked, and query them all from the
-#   container's network namespace.
+# - Docker 26 and 27 list them all in '# ExtServers:', and query them from the container's network
+#   namespace, except a loopback server (e.g. 127.0.0.53), which they mark 'host(...)'.
 # - Earlier versions write no '# ExtServers:' line, and query every upstream server from the
 #   container's network namespace.
 # Docker writes the servers as one bracketed list, separated by spaces. So the rules match the
 # unmarked IPv4 servers in that list; where there is no such line, they match any server; and where
-# every server is marked, there are no rules.
+# every server is marked, there are no rules. Docker 28 and later also write no such line where
+# Docker's DNS has no upstream server; the rules then match any server, but no query uses them.
 DNS_NAT_PORTS="61000-65535"
 DNS_NAT_SERVERS=""
 DNS_NAT=0
