@@ -166,6 +166,9 @@ ip -N -6 -json route show | jq -r '.[] | select(.protocol != "2" and .dst != "de
 # name them exactly, not by a 'tap-*' pattern, as a container interface can itself have such a name.
 TAP_IFS=()
 
+# The MACs of the VM's network interfaces, one for each interface
+VM_NIC_MACS=()
+
 for if in $(ip -json link show | jq -r '.[] | .ifname')
 do
 
@@ -219,6 +222,14 @@ do
     VM_TAKES_IF_MAC=0
     VM_NIC_MAC="$BR_MAC"
   fi
+
+  # The VM finds each of its NICs by its MAC, so no two may share one. Two networks can give the
+  # container the same MAC (e.g. with --mac-address on each).
+  if [[ " ${VM_NIC_MACS[*],,} " == *" ${VM_NIC_MAC,,} "* ]]; then
+    echo "RunCVM: Error: interface '$if' would give the VM a second network interface with MAC $VM_NIC_MAC; the VM needs a different MAC on each network interface: give each network a different MAC address" >&2
+    exit $EXIT_CONFIG_ERROR
+  fi
+  VM_NIC_MACS+=("$VM_NIC_MAC")
 
   # Capture a global IPv6 address for this interface, if any. Absence of a
   # devices6/<if> file for an interface is what signals "no IPv6 on this
