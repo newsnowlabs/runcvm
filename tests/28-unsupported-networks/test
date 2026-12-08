@@ -12,6 +12,11 @@
   fails with exit status 241 and an explanation, before the VM starts.
   (--internal networks, which have no default route, are supported: see
   tests/47-internal-network.)
+- Two networks that give the container the same MAC (with Docker 25 and
+  later, --network name=...,mac-address=... on each): the VM needs a
+  different MAC on each network interface, so the container-side
+  entrypoint fails with exit status 241 and an explanation, before the VM
+  starts.
 
 Run against a RunCVM that does not reject --network=host, the host case
 would itself reconfigure the host's network. That case therefore runs only
@@ -29,6 +34,8 @@ import framework as t  # noqa: E402
 
 HOST_MESSAGE = "The host's network namespace (e.g. --network=host) is not supported"
 NO_NETWORK_MESSAGE = "RunCVM: Error: the container has no network interface"
+SAME_MAC_MESSAGE = "the VM needs a different MAC on each network interface"
+SAME_MAC = "02:42:ac:28:00:%02x" % (os.getpid() & 0xff)
 TIMEOUT = 600 if t.ACCEL == "tcg" else 120
 
 
@@ -49,6 +56,19 @@ def check_failure(desc, r, status, message):
 
 
 check_failure("--network=none", run("none", "--network=none"), 241, NO_NETWORK_MESSAGE)
+
+version = t.docker("version", "--format", "{{.Server.Version}}").stdout.strip() if t.ENGINE == "docker" else ""
+m = re.match(r"(\d+)\.", version)
+if m and int(m.group(1)) >= 25:
+    same_mac_nets = [t.unique("same-mac-a"), t.unique("same-mac-b")]
+    for net in same_mac_nets:
+        t.docker("network", "create", *t.labels(), net, check=True)
+        t.cleanup_network(net)
+    check_failure("two networks with the same MAC",
+                  run("same-mac", *["--network=name=%s,mac-address=%s" % (net, SAME_MAC) for net in same_mac_nets]),
+                  241, SAME_MAC_MESSAGE)
+else:
+    t.skip_check("two networks with the same MAC", "needs Docker 25 or later (a MAC for each network)")
 
 if t.ENGINE == "podman":
     # Podman's info names only its default OCI runtime; RunCVM is installed in /opt/runcvm.
