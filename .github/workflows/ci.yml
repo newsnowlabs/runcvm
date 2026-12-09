@@ -13,11 +13,16 @@
 # - Draft pull requests run nothing; marking one ready for review runs CI, except the GH jobs or
 #   the AWS job where earlier runs on the pull request's head commit (e.g. by hand, while it was
 #   a draft) passed them: see the engines job.
+# - Every job installs a pinned Docker Engine: the version in the pr set of
+#   tests/engines/docker/versions, from Docker's apt repository (tests/engines/docker/install).
 # - A pull request's run, by default, runs the core tier:
-#   - on amd64, in the GH test jobs, under Docker and under the static Podman build in the pr set
-#     of tests/engines/podman/static-versions (rootful, tests/run --engine podman);
-#   - on arm64, in the AWS job, under Docker and that Podman;
-#   - on arm64, in the GH arm64 job, under Docker alone.
+#   - on amd64, in the GH test jobs, under that Docker and under the static Podman build in the pr
+#     set of tests/engines/podman/static-versions (rootful, tests/run --engine podman);
+#   - on arm64, in the AWS job, under that Docker and that Podman;
+#   - on arm64, in the GH arm64 job, under that Docker alone.
+#   It also runs a small set of tests (DOCKER_OLDER_TESTS, below: networking, DNS, 'docker exec'
+#   and lifecycle), in one GH amd64 job each, under each Docker in the older set of
+#   tests/engines/docker/versions.
 #   A pull request from a fork does not run the AWS job, because GitHub gives it no OIDC token.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
@@ -27,13 +32,17 @@
 #                  (Ubuntu's package) and each static build in
 #                  tests/engines/podman/static-versions, on amd64 and on arm64.
 #   - ci:-podman   runs the tests under Docker alone; it takes precedence over ci:podman:all.
+#   - ci:docker:all  runs the tests (the tier selected), in 3 GH amd64 shards, under each Docker
+#                  in the older set too, in place of the small set.
 #   - ci:-amd64    runs no GH amd64 job (selftest, build or test).
 #   - ci:-arm64    runs neither the AWS job nor the GH arm64 job.
-#   Adding ci:extended, ci:all or ci:podman:all, or removing ci:skip or ci:-podman, runs the jobs
+#   Adding ci:extended, ci:all, ci:podman:all or ci:docker:all, or removing ci:skip or ci:-podman,
+#   runs the jobs
 #   that the labels then select. Removing ci:-amd64 runs the GH amd64 jobs, and removing
 #   ci:-arm64 the arm64 jobs. Other label changes run nothing.
-# - Nightly, on main, the GH jobs and the AWS job: every tier, under Docker, the runner's
-#   Podman and each static Podman build, with a build that uses no cached layers and pulls its
+# - Nightly, on main, the GH jobs and the AWS job: every tier, under the pinned Docker, the
+#   runner's Podman and each static Podman build; and in the GH jobs, the core tier under each
+#   Docker in the older set; with a build that uses no cached layers and pulls its
 #   base images afresh, so that changes upstream (Alpine, Docker,
 #   the kernels' packages) that break the build or the tests show up without a commit here.
 #   GitHub disables a public repository's scheduled workflows after 60 days without activity
@@ -42,7 +51,8 @@
 # - By hand (workflow_dispatch), on any branch: the hosts input chooses the GH jobs, the AWS job
 #   or both; the tests input gives tests/run's arguments, podman also runs them under the
 #   static Podman build in the pr set (pr), the runner's Podman (system), or the runner's and
-#   each static build (all), and fresh_build builds as the nightly run does.
+#   each static build (all), docker also runs them under each Docker in the older set (all), and
+#   fresh_build builds as the nightly run does.
 # Drafts and labels act through the jobs' if: conditions, not through event filters: if CI
 # becomes a required status check, a skipped job counts as passing, whereas a run that an event
 # filter prevents leaves the check pending and blocks merging. The Markdown paths filter and
@@ -72,7 +82,7 @@
 # branch's entries. A nightly or fresh build writes the cache without reading it.
 # Check names: 'CI / <job>', each part of a job's name separated by ' · ': the host (GH: GitHub's
 # runners; AWS: the AWS host), the architecture, then for a test job the engine and the shard
-# (e.g. 'CI / GH · amd64 · docker · 1/3').
+# (e.g. 'CI / GH · amd64 · docker · 1/3', or 'CI / GH · amd64 · docker-28.5.2 · 1/1').
 name: CI
 
 on:
@@ -102,6 +112,13 @@ on:
         type: choice
         options: [none, pr, system, all]
         default: none
+      docker:
+        description: >-
+          also run the tests, in the GH jobs, under each Docker in the older set of
+          tests/engines/docker/versions (all)
+        type: choice
+        options: [pr, all]
+        default: pr
       fresh_build:
         description: build without cached layers, pulling base images afresh (as nightly)
         type: boolean
@@ -122,6 +139,11 @@ env:
       || (contains(github.event.pull_request.labels.*.name, 'ci:extended') && '--tier extended')
       || '--tier core' }}
   FRESH_BUILD: ${{ github.event_name == 'schedule' || inputs.fresh_build == true }}
+  # The tests that a pull request's run, by default, runs under each Docker in the older set:
+  # networking, DNS, 'docker exec' and lifecycle.
+  DOCKER_OLDER_TESTS: >-
+    14-exit-codes 15-stop-kill 17-lifecycle 20-mounts 24-networking 28-unsupported-networks
+    35-exec-args 36-vnc 37-dns-address 40-dropbear-firewall 47-internal-network 58-macvlan-bridge
 
 # Concurrency is per job, not per workflow: a run whose jobs are all skipped (e.g. one started by
 # an unrelated label) must not cancel a pull request's run in progress, and a skipped job never
@@ -223,8 +245,11 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # The engines that the test job runs the tests under, as a JSON list for its matrix:
-  # - docker, always;
+  # The test job's matrix, as a JSON list of objects (engine, shard, shards, tests). The engines:
+  # - docker (the pinned Docker, in the pr set of tests/engines/docker/versions), always;
+  # - docker-<version> for each Docker in the older set: on pull requests, with DOCKER_OLDER_TESTS
+  #   in 1 shard, or with ci:docker:all the tests selected in 3; nightly, the core tier in 3; by
+  #   hand with the docker input all, the tests input in 3;
   # - podman (the runner's Podman): nightly, on pull requests with ci:podman:all and without
   #   ci:-podman, or by hand with the podman input system or all;
   # - podman-<version> for each static Podman build in tests/engines/podman/static-versions:
@@ -232,13 +257,15 @@ jobs:
   #   podman input all;
   # - podman-<version> for the static build in the pr set alone: on pull requests with neither
   #   ci:-podman nor ci:podman:all, or by hand with the podman input pr.
+  # Each engine but the older Dockers runs the tests selected (TESTS) in 3 shards.
   # When a pull request is marked ready for review, it also finds whether earlier runs on the pull
   # request's head commit (e.g. by hand, while it was a draft) passed the GH jobs this run would
   # run, and the AWS job (.github/ci-covered); each that they did is skipped.
   engines:
     name: GH · amd64 · engines
     # By hand: unless the hosts input is AWS alone. Pull requests: not drafts, nor with ci:skip
-    # or ci:-amd64; for label changes, only adding ci:extended, ci:all or ci:podman:all, or
+    # or ci:-amd64; for label changes, only adding ci:extended, ci:all, ci:podman:all or
+    # ci:docker:all,
     # removing ci:skip, ci:-podman or ci:-amd64. The build and test jobs need this one, so they
     # run or are skipped with it. The AWS job needs it too, but runs where it is skipped.
     if: >-
@@ -250,7 +277,8 @@ jobs:
         (github.event.action != 'labeled' ||
           github.event.label.name == 'ci:extended' || github.event.label.name == 'ci:all' ||
           (github.event.label.name == 'ci:podman:all' &&
-            !contains(github.event.pull_request.labels.*.name, 'ci:-podman'))) &&
+            !contains(github.event.pull_request.labels.*.name, 'ci:-podman')) ||
+          github.event.label.name == 'ci:docker:all') &&
         (github.event.action != 'unlabeled' || github.event.label.name == 'ci:skip' ||
           github.event.label.name == 'ci:-podman' || github.event.label.name == 'ci:-amd64')
       ))
@@ -258,6 +286,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       list: ${{ steps.list.outputs.list }}
+      matrix: ${{ steps.list.outputs.matrix }}
       covered: ${{ steps.covered.outputs.covered }}
       covered_aws: ${{ steps.covered.outputs.covered_aws }}
     steps:
@@ -265,6 +294,8 @@ jobs:
       - id: list
         env:
           EVENT: ${{ github.event_name }}
+          DOCKER_INPUT: ${{ inputs.docker }}
+          LABEL_DOCKER_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:docker:all') }}
           PODMAN_INPUT: ${{ inputs.podman }}
           LABEL_NO_PODMAN: ${{ contains(github.event.pull_request.labels.*.name, 'ci:-podman') }}
           LABEL_PODMAN_ALL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:podman:all') }}
@@ -289,9 +320,38 @@ jobs:
               engines+=("podman-$v")
             done
           fi
+          # The older Dockers, and the tests and shards for each
+          older_tests='' older_shards=3
+          if [ "$EVENT" = pull_request ]; then
+            older_tests=$DOCKER_OLDER_TESTS older_shards=1
+            [ "$LABEL_DOCKER_ALL" = true ] && older_tests=$TESTS older_shards=3
+          elif [ "$EVENT" = schedule ]; then
+            older_tests='--tier core'
+          elif [ "$DOCKER_INPUT" = all ]; then
+            older_tests=$TESTS
+          fi
+          entries=()
+          for e in "${engines[@]}"; do
+            for n in 1 2 3; do
+              entries+=("$(jq -cn --arg e "$e" --argjson n "$n" --arg t "$TESTS" \
+                '{engine: $e, shard: $n, shards: 3, tests: $t}')")
+            done
+          done
+          if [ -n "$older_tests" ]; then
+            for v in $(tests/engines/docker/install --list --set older); do
+              for n in $(seq "$older_shards"); do
+                entries+=("$(jq -cn --arg e "docker-$v" --argjson n "$n" --argjson s "$older_shards" \
+                  --arg t "$older_tests" '{engine: $e, shard: $n, shards: $s, tests: $t}')")
+              done
+            done
+          fi
+          # The list has no older Docker: the AWS job, which the list also describes, runs none.
           list=$(printf '%s\n' "${engines[@]}" | jq -R . | jq -cs .)
+          matrix=$(printf '%s\n' "${entries[@]}" | jq -cs .)
           echo "Engines: $list"
+          echo "Matrix: $matrix"
           echo "list=$list" >>"$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
 
       - id: covered
         if: github.event.action == 'ready_for_review'
@@ -302,6 +362,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           ENGINES: ${{ steps.list.outputs.list }}
+          MATRIX: ${{ steps.list.outputs.matrix }}
           AWS: >-
             ${{ !contains(github.event.pull_request.labels.*.name, 'ci:-arm64') &&
                 github.event.pull_request.head.repo.full_name == github.repository }}
@@ -312,30 +373,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: ${{ fromJSON(needs.engines.outputs.list) }}
-        shard: [1, 2, 3]
+        include: ${{ fromJSON(needs.engines.outputs.matrix) }}
     concurrency:
       group: ci-test-${{ github.ref }}-${{ matrix.engine }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    name: GH · amd64 · ${{ matrix.engine }} · ${{ matrix.shard }}/3
+    name: GH · amd64 · ${{ matrix.engine }} · ${{ matrix.shard }}/${{ matrix.shards }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install the latest Docker release
+      - name: Install Docker ${{ startsWith(matrix.engine, 'docker-') && matrix.engine || '(pinned)' }}
+        env:
+          MATRIX_ENGINE: ${{ matrix.engine }}
         run: |
-          # The runner image's Docker can lag Docker's releases; RunCVM's tests need 29.4 or later.
-          sudo apt-get remove -y moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc || true
-          curl -fsSL https://get.docker.com -o "$RUNNER_TEMP/get-docker.sh"
-          # get-docker.sh enables and starts the daemon itself, and checks it with 'docker version'.
-          sudo sh "$RUNNER_TEMP/get-docker.sh"
+          # In place of the runner image's Docker: the pinned Docker, or for docker-<version> that
+          # version. Every job needs a Docker, into which the image is loaded.
+          case "$MATRIX_ENGINE" in
+            docker-*) sudo tests/engines/docker/install "${MATRIX_ENGINE#docker-}" ;;
+            *) sudo tests/engines/docker/install --pr ;;
+          esac
 
       - name: Log in to Docker Hub
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          PODMAN: ${{ matrix.engine != 'docker' && 'podman' || '' }}
+          PODMAN: ${{ startsWith(matrix.engine, 'podman') && 'podman' || '' }}
         run: |
           # Under a Podman engine, the runner's Podman also logs in, for every Podman on the runner.
           # shellcheck disable=SC2086
@@ -418,20 +481,22 @@ jobs:
           docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine \
             sh -c 'dmesg | grep -iE "hypervisor detected" | head -1; echo vcpus: $(nproc)'
 
-      - name: Integration tests (${{ env.TESTS }}, ${{ matrix.engine }}, shard ${{ matrix.shard }}/3)
+      - name: Integration tests (${{ matrix.tests }}, ${{ matrix.engine }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
         env:
-          # tests/run's engine: docker, or podman for the runner's Podman and for each static
-          # build. For a static build, RUNCVM_TEST_PODMAN (set by its install step) selects it.
-          ENGINE: ${{ matrix.engine == 'docker' && 'docker' || 'podman' }}
+          # tests/run's engine: docker for each Docker, or podman for the runner's Podman and for
+          # each static build. For a static build, RUNCVM_TEST_PODMAN (set by its install step)
+          # selects it.
+          ENGINE: ${{ startsWith(matrix.engine, 'docker') && 'docker' || 'podman' }}
+          MATRIX_TESTS: ${{ matrix.tests }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
         run: |
-          # Of the tests TESTS selects, this shard runs every third, starting with its own
-          # number, so the three shards together run each once. Two tests at a time suits a
-          # hosted runner's 4 CPUs and 16 GB of memory. TESTS holds several arguments, so it is
-          # split into words.
+          # Of the tests MATRIX_TESTS selects, shard n/N runs every Nth, starting with the nth, so
+          # the shards together run each once. Two tests at a time suits a hosted runner's 4 CPUs
+          # and 16 GB of memory. MATRIX_TESTS holds several arguments, so it is split into words.
           # shellcheck disable=SC2086
-          tests/run $TESTS --engine "$ENGINE" --shard ${{ matrix.shard }}/3 --list
+          tests/run $MATRIX_TESTS --engine "$ENGINE" --shard "$SHARD" --list
           # shellcheck disable=SC2086
-          RUNCVM_TEST_JOBS=2 tests/run $TESTS --engine "$ENGINE" --shard ${{ matrix.shard }}/3 \
+          RUNCVM_TEST_JOBS=2 tests/run $MATRIX_TESTS --engine "$ENGINE" --shard "$SHARD" \
             --results "$RUNNER_TEMP/results"
 
       - name: Upload test results
@@ -472,13 +537,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install the latest Docker release
+      - name: Install Docker (pinned)
         run: |
-          # The runner image's Docker can lag Docker's releases; RunCVM's tests need 29.4 or later.
-          sudo apt-get remove -y moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc || true
-          curl -fsSL https://get.docker.com -o "$RUNNER_TEMP/get-docker.sh"
-          # get-docker.sh enables and starts the daemon itself, and checks it with 'docker version'.
-          sudo sh "$RUNNER_TEMP/get-docker.sh"
+          # In place of the runner image's Docker.
+          sudo tests/engines/docker/install --pr
 
       - name: Log in to Docker Hub
         env:

@@ -247,7 +247,12 @@ RunCVM works with Docker's default configuration. It also works with `"userland-
 
 RunCVM comes packaged with all binaries and libraries it needs to run (including its own QEMU binary).
 
-RunCVM's CI runs the integration tests with KVM on hosts running Ubuntu 24.04 LTS (Noble Numbat), with Docker's own packages (Docker Engine):
+RunCVM's CI runs the integration tests with KVM on hosts running Ubuntu 24.04 LTS (Noble Numbat), with Docker's own packages (Docker Engine), at the versions in [`tests/engines/docker/versions`](tests/engines/docker/versions):
+
+- The newest release: the tests that each pull request selects (by default the core tier), and every tier nightly.
+- The newest release of each earlier major version from 26, and Ubuntu's `docker.io` package, on x86-64: a small set of tests (networking, DNS, `docker exec` and lifecycle) on each pull request, and the core tier nightly. The label `ci:docker:all` runs the pull request's whole tier under each.
+
+The hosts:
 
 - x86-64: on GitHub's runners, which provide nested KVM, for each pull request and nightly.
 - arm64: on AWS Graviton bare-metal hosts, for each pull request and nightly. CI also builds RunCVM on GitHub's arm64 runners. These runners have no KVM, so CI runs only a smoke test there, under software emulation.

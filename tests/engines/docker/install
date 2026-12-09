@@ -1,0 +1,69 @@
+#!/bin/bash
+# Installs Docker Engine for the integration tests, on Ubuntu, replacing any Docker or Moby
+# packages already installed, and starts it.
+#
+# Usage:
+#   install <version>          Docker <version> (e.g. 28.5.2) from Docker's apt repository
+#   install ubuntu             Ubuntu's docker.io package
+#   install --pr               the version in the pr set of the versions file
+#   install --list [--set S]   print the versions in the versions file (in set S), one per line
+#
+# docker-ce and docker-ce-cli are installed at the version given; containerd.io and Docker's
+# buildx and compose plugins at the newest release in the repository, as Docker's own install
+# script does.
+
+set -eo pipefail
+
+DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+VERSIONS="$DIR/versions"
+
+# Prints the versions in the versions file, in set $1 if given.
+list() {
+  awk -v set="$1" '!/^#/ && NF >= 2 && (set == "" || $2 == set) { print $1 }' "$VERSIONS"
+}
+
+case "$1" in
+  --list)
+    [ "$2" = --set ] && [ -n "$3" ] && { list "$3"; exit 0; }
+    [ -z "$2" ] && { list; exit 0; }
+    echo "install: usage: install --list [--set <set>]" >&2
+    exit 2
+    ;;
+  --pr) version=$(list pr | sed -n 1p) ;;
+  ''|-*) echo "install: usage: install <version>|ubuntu|--pr|--list [--set <set>]" >&2; exit 2 ;;
+  *) version=$1 ;;
+esac
+
+[ "$(id -u)" = 0 ] || { echo "install: must run as root" >&2; exit 1; }
+# shellcheck source=/dev/null
+. /etc/os-release
+[ "$ID" = ubuntu ] || { echo "install: needs Ubuntu (this is $ID)" >&2; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+
+# Docker and Moby packages that another Docker install may have left (e.g. a runner image's).
+# Not containerd or runc, on which other packages (e.g. Podman) can depend: apt replaces them only
+# where the packages installed below conflict with them.
+apt-get remove -y docker.io docker-ce docker-ce-cli \
+  moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc >/dev/null 2>&1 || true
+
+apt-get update -qq
+if [ "$version" = ubuntu ]; then
+  apt-get install -y -qq docker.io docker-buildx
+else
+  apt-get install -y -qq ca-certificates curl
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
+    >/etc/apt/sources.list.d/docker.list
+  apt-get update -qq
+  # The repository's package version for $version, e.g. 5:28.5.2-1~ubuntu.24.04~noble
+  pkg=$(apt-cache madison docker-ce | awk -v v="$version" '{ p = $3; sub(/^[0-9]+:/, "", p); split(p, a, "-"); if (a[1] == v && !found) { print $3; found = 1 } }')
+  [ -n "$pkg" ] || { echo "install: Docker $version is not in Docker's repository for Ubuntu $VERSION_CODENAME" >&2; exit 1; }
+  apt-get install -y -qq --allow-downgrades "docker-ce=$pkg" "docker-ce-cli=$pkg" containerd.io \
+    docker-buildx-plugin docker-compose-plugin
+fi
+
+systemctl enable --now docker
+systemctl restart docker
+docker version --format 'Docker: client {{.Client.Version}}, server {{.Server.Version}}'

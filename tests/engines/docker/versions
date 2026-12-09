@@ -1,0 +1,20 @@
+# Docker Engine versions that the integration tests run with (see install). Each line gives a
+# version and its set:
+#
+#   pr     the Docker that CI runs every test job under, and that the arm64 jobs use: the newest
+#          release, from Docker's apt repository
+#   older  the other versions that CI tests: the newest release of each earlier major version
+#          that RunCVM supports (Docker Engine 26 and later), from Docker's apt repository, and
+#          'ubuntu', Ubuntu's own docker.io package, as Ubuntu LTS users install it
+#
+# A version is Docker's version (e.g. 28.5.2), which install finds in Docker's apt repository for
+# the host's Ubuntu release. To move to a newer release, change its line here: CI then tests it
+# from the next run. 'apt-cache madison docker-ce', with Docker's repository configured, lists the
+# versions.
+#
+# version  set
+29.10.1    pr
+28.5.2     older
+27.5.1     older
+26.1.4     older
+ubuntu     older
