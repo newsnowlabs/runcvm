@@ -187,16 +187,27 @@ def case_dns_local():
                          server).stdout.strip()
     peer = t.unique("dns-peer")
     t.cleanup_container(peer)
-    t.docker("run", "-d", "--name", peer, *t.labels(), "--network", network, "alpine", "sleep", "600")
+    t.docker("run", "-d", "--name", peer, *t.labels(), "--network", network, "--dns", server_ip,
+             "alpine", "sleep", "600")
     name = start("dns-local", "--network", network, "--dns", server_ip, "alpine", "sleep", "600")
     if not name:
         return [("--dns, local server: Container/VM started", True, False)]
+    tcp_desc = "--dns, local server: VM resolves a name over TCP, through the --dns server"
+    # The engine's DNS server, where the container uses one, may not accept TCP (Podman's does not):
+    # the check applies only where a plain container on the same network, with the same --dns, can
+    # resolve the name over TCP too.
+    plain_tcp = "c0 00 02 07" in " ".join(t.docker("exec", peer, "sh", "-c",
+                                                   tcp_dns_query(t.DNS_TEST_NAME)).stdout.split())
+    if plain_tcp:
+        tcp_result = (tcp_desc, True,
+                      "c0 00 02 07" in " ".join(ex(name, "sh", "-c", tcp_dns_query(t.DNS_TEST_NAME)).split()))
+    else:
+        tcp_result = (tcp_desc, SKIP, "a plain container on the same network, with the same --dns, cannot either")
     return [
         ("--dns, local server: VM resolves a container's name", True, ok(name, "getent", "hosts", peer)),
         ("--dns, local server: VM resolves a name through the --dns server", t.DNS_TEST_ADDR,
          (ex(name, "getent", "hosts", t.DNS_TEST_NAME).split() or [""])[0]),
-        ("--dns, local server: VM resolves a name over TCP, through the --dns server", True,
-         "c0 00 02 07" in " ".join(ex(name, "sh", "-c", tcp_dns_query(t.DNS_TEST_NAME)).split())),
+        tcp_result,
     ]
 
 
