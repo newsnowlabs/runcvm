@@ -166,6 +166,9 @@ ip -N -6 -json route show | jq -r '.[] | select(.protocol != "2" and .dst != "de
 # name them exactly, not by a 'tap-*' pattern, as a container interface can itself have such a name.
 TAP_IFS=()
 
+# The MACs of the VM's network interfaces, one for each interface
+VM_NIC_MACS=()
+
 for if in $(ip -json link show | jq -r '.[] | .ifname')
 do
 
@@ -200,18 +203,33 @@ do
     exit $EXIT_CONFIG_ERROR
   fi
 
-  # The MAC the VM's NIC uses. On a macvlan network (except passthru mode, which already hands the
-  # VM the parent through a single macvlan), the VM takes the macvlan interface's own MAC, so that
-  # it is a full host on the LAN's layer-2 segment; the container's bridge then carries a separate
-  # locally administered MAC ($BR_MAC). On every other network the VM gets a locally administered
-  # 52:54:00 MAC derived from Docker's, and the bridge keeps the kernel's default MAC.
-  VM_NIC_MAC=$(busybox sed -r 's/^..:..:../52:54:00/' <<<"$DOCKER_IF_MAC")
-  MACVLAN_BRIDGE=0
-  if [ "$DOCKER_IF_DRIVER" = "macvlan" ] && [ "$DOCKER_IF_DRIVER_MODE" != "passthru" ]; then
-    MACVLAN_BRIDGE=1
-    BR_MAC="$VM_NIC_MAC"
-    VM_NIC_MAC="$DOCKER_IF_MAC"
+  # The MAC the VM's NIC uses. The VM takes the container interface's own MAC. Docker assigned
+  # that MAC, and announces it for the interface's address by gratuitous ARP as the container
+  # starts. So every host on the network sends the VM's traffic to the VM itself. On a macvlan
+  # network, the VM is then a full host on the LAN's layer-2 segment. The container's bridge
+  # carries a separate locally administered 52:54:00 MAC, derived from Docker's ($BR_MAC). Where
+  # Docker's MAC already starts 52:54:00 (e.g. one given with --mac-address), the bridge's starts
+  # 52:55:00, so that the two MACs differ.
+  # Exception: a macvlan in passthru mode hands the VM the parent through a single macvlan. It
+  # keeps its MAC for the container interface, and the VM gets the derived MAC.
+  BR_MAC=$(busybox sed -r 's/^..:..:../52:54:00/' <<<"$DOCKER_IF_MAC")
+  if [ "${BR_MAC,,}" = "${DOCKER_IF_MAC,,}" ]; then
+    BR_MAC=$(busybox sed -r 's/^..:..:../52:55:00/' <<<"$DOCKER_IF_MAC")
   fi
+  VM_TAKES_IF_MAC=1
+  VM_NIC_MAC="$DOCKER_IF_MAC"
+  if [ "$DOCKER_IF_DRIVER" = "macvlan" ] && [ "$DOCKER_IF_DRIVER_MODE" = "passthru" ]; then
+    VM_TAKES_IF_MAC=0
+    VM_NIC_MAC="$BR_MAC"
+  fi
+
+  # The VM finds each of its NICs by its MAC, so no two may share one. Two networks can give the
+  # container the same MAC (e.g. with --mac-address on each).
+  if [[ " ${VM_NIC_MACS[*],,} " == *" ${VM_NIC_MAC,,} "* ]]; then
+    echo "RunCVM: Error: interface '$if' would give the VM a second network interface with MAC $VM_NIC_MAC; the VM needs a different MAC on each network interface: give each network a different MAC address" >&2
+    exit $EXIT_CONFIG_ERROR
+  fi
+  VM_NIC_MACS+=("$VM_NIC_MAC")
 
   # Capture a global IPv6 address for this interface, if any. Absence of a
   # devices6/<if> file for an interface is what signals "no IPv6 on this
@@ -258,11 +276,11 @@ do
 
   # Create the container bridge
   # See https://bugs.launchpad.net/neutron/+bug/1738659
-  # On a macvlan network the VM carries the macvlan interface's own MAC, which is also the MAC of
-  # the interface this bridge enslaves, so the bridge gets a separate MAC of its own. It must have
-  # it from creation: a bridge with no MAC set adopts its port's, and derives its IPv6 link-local
-  # address from that MAC when it comes up, which would then duplicate the VM's.
-  if [ "$MACVLAN_BRIDGE" = "1" ]; then
+  # Where the VM carries the container interface's own MAC, which is also the MAC of the interface
+  # this bridge enslaves, the bridge gets a separate MAC of its own. It must have it from creation: a
+  # bridge with no MAC set adopts its port's, and derives its IPv6 link-local address from that MAC
+  # when it comes up, which would then duplicate the VM's.
+  if [ "$VM_TAKES_IF_MAC" = "1" ]; then
     ip link add "$QEMU_BRIDGE" address "$BR_MAC" type bridge forward_delay 0 ageing 0
   else
     ip link add "$QEMU_BRIDGE" type bridge forward_delay 0 ageing 0
@@ -278,12 +296,12 @@ do
   # Restore network route via this bridge
   ip route add "$DOCKER_NET" dev "$QEMU_BRIDGE"
 
-  # On a macvlan network, drop the enslaved interface's local forwarding-database entry for the
-  # MAC the VM carries (the untagged entry and the vlan 1 entry, which the one delete removes
-  # together), so that the bridge does not claim that MAC for the container, and the VM's own
-  # frames to the LAN leave through the macvlan rather than being delivered back up to the
+  # Where the VM carries the container interface's own MAC, drop the enslaved interface's local
+  # forwarding-database entry for that MAC. One delete removes both the untagged entry and the vlan
+  # 1 entry. The bridge then does not claim that MAC for the container. Frames addressed to it
+  # reach the VM, and the VM's own frames leave through the interface, not back up to the
   # container.
-  if [ "$MACVLAN_BRIDGE" = "1" ]; then
+  if [ "$VM_TAKES_IF_MAC" = "1" ]; then
     bridge fdb del "$DOCKER_IF_MAC" dev "$if" master || true
   fi
 
@@ -301,10 +319,10 @@ do
 
     # The MAC the firewall rules divert frames to, and the IPv4 address, for the rules below. The
     # diversion rewrites a frame's destination MAC to one the bridge delivers up to the container:
-    # the bridge's own MAC on a macvlan network (where the enslaved interface's MAC now belongs to
-    # the VM), or the container interface's MAC on every other network.
+    # the bridge's own MAC where the VM carries the container interface's MAC, or the container
+    # interface's MAC otherwise.
     QEMU_BRIDGE_IF="$if"
-    if [ "$MACVLAN_BRIDGE" = "1" ]; then
+    if [ "$VM_TAKES_IF_MAC" = "1" ]; then
       QEMU_BRIDGE_IF_MAC="$BR_MAC"
     else
       QEMU_BRIDGE_IF_MAC="$DOCKER_IF_MAC"
@@ -364,8 +382,9 @@ fi
 # the VM, DNS to dnsmasq, VNC to QEMU) crosses the container's bridge addressed to the VM, or
 # through the Docker network's gateway, so the bridge would forward it past the container. Rules in
 # the bridge's prerouting hook pick it out, by the interface it arrives on and its addresses and
-# ports, and readdress each frame to the container interface's own MAC address, so that the bridge
-# delivers it to the container rather than forwarding it; the nat rules then hand it to the service.
+# ports, and readdress each frame to a MAC the container holds ($QEMU_BRIDGE_IF_MAC, below), so that
+# the bridge delivers it to the container rather than forwarding it; the nat rules then hand it to
+# the service.
 # This needs no br_netfilter on the host, nor anything in the VM.
 #
 # - 'docker exec': dbclient connects from the bridge's address, which is source-NATed to
@@ -445,17 +464,16 @@ table bridge runcvm {
   }
 }
 # A frame from another host can reach the container's IP stack instead of the VM: one addressed
-# to a MAC the container holds, such as the container interface's own. Docker's gratuitous ARP
-# for the container's address, sent from that MAC as the container starts, can point another
-# host's existing neighbour entry at it. The container's stack then routes the frame's packet on
-# to the VM. That packet leaves the bridge through its output hook, so the forward hook's rule
-# above does not see it. This rule drops TCP to dropbear's port in every such packet, IPv4 and
-# IPv6, whatever its destination: the VM can hold addresses that it adds after it starts. It
-# matches only packets that the bridge's input hook marked. With br_netfilter, the IP forward hook
-# also sees frames that a bridge forwards, such as the VM's own connections to port 22222 on
-# other hosts; these do not pass the bridge's input hook, so they are not marked. Other routed
-# traffic is not affected. 'docker exec' connects from this namespace, so the forward hook does
-# not see it.
+# to a MAC the container holds, such as the bridge's own. No ARP from RunCVM or Docker gives a
+# host that MAC for the VM's address, but a host can set it in its neighbour table. The
+# container's stack then routes the frame's packet on to the VM. That packet leaves the bridge
+# through its output hook, so the forward hook's rule above does not see it. This rule drops TCP
+# to dropbear's port in every such packet, IPv4 and IPv6, whatever its destination: the VM can
+# hold addresses that it adds after it starts. It matches only packets that the bridge's input
+# hook marked. With br_netfilter, the IP forward hook also sees frames that a bridge forwards,
+# such as the VM's own connections to port 22222 on other hosts; these do not pass the bridge's
+# input hook, so they are not marked. Other routed traffic is not affected. 'docker exec' connects
+# from this namespace, so the forward hook does not see it.
 table inet runcvm {
   chain forward {
     type filter hook forward priority filter; policy accept;
