@@ -560,7 +560,8 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
    - Networking
       - [+] The default bridge network is supported
       - [+] Custom/user-defined networks specified using `--network` are supported, including Docker DNS resolution of container names and respect for custom network MTU
-      - [+] Multiple network interfaces - when attached via `docker run --network`, or via `docker network connect` to a container that is not running (created but not yet started, or stopped) - are supported (including `scope=overlay` networks and those with multiple subnets); likewise, `docker network disconnect` on a container that is not running takes effect when it next starts
+      - [+] Multiple network interfaces - when attached via `docker run --network`, or via `docker network connect` to a container that is not running (created but not yet started, or stopped) - are supported (including `scope=overlay` networks, and networks on different subnets); likewise, `docker network disconnect` on a container that is not running takes effect when it next starts
+      - [-] The VM takes one IPv4 address, and one global IPv6 address, from each container interface. On a network with more than one IPv4 subnet, the container interface has an address in each, but the VM has only the first, and the others are unreachable. Podman can create such a network (`podman network create --subnet <A> --subnet <B>`); Docker's bridge driver cannot
       - [+] `macvlan` networks are supported, in `bridge` mode (the default) and `passthru` mode, giving the Container/VM its own MAC address on the physical LAN; see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
       - [-] `ipvlan` networks are not supported: the Container/VM is rejected when it starts (ipvlan has no MAC of its own and the kernel does not allow it as a bridge port); see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
       - [+] `--publish` (or `-p`) is supported
@@ -1229,7 +1230,7 @@ Selects a QEMU guest VGA adaptor: `none`, `virtio`, `std`, `cirrus`. Can be used
 
 With `--env=RUNCVM_DISPLAY_MODE=vnc`, overrides the VNC display number (and hence `<guestport>`).
 
-With `--env=RUNCVM_DISPLAY_MODE=headless`, specifies also that a VNC server should also be launched with the given display number.
+With `--env=RUNCVM_DISPLAY_MODE=headless`, a VNC server starts on the given display number only if [`RUNCVM_QEMU_VGA`](#runcvm_qemu_vga) is also set, to `std` or `virtio`: QEMU serves VNC only with a VGA device, and in headless mode there is none by default.
 
 ### RUNCVM_QEMU_DISPLAY
 
