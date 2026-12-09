@@ -570,6 +570,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [-] `docker network connect` and `docker network disconnect` on a running container are not supported
       - [-] `--network=host` and `--network=container:name|id` are not supported (`--network=host` is rejected when the Container/VM is created)
       - [+] Networks with no gateway are supported: `--internal` networks, and macvlan networks created without `--gateway`. The Container/VM has no default route, and reaches other containers on the network, by address and by name; `docker exec` and DNS work as on any other network
+      - [-] A container interface's name (which Docker 28 and later can set with the endpoint driver option `com.docker.network.endpoint.ifname`, and Podman with `interface_name`) must have at most 11 characters, no `"` or `\` character, and not be `tap-<name>` or `br-<name>` for another of the container's interfaces `<name>`: RunCVM names a device `tap-<name>` and a bridge `br-<name>` for each interface. A Container/VM with another name fails to start, with an error saying so
       - [-] `--network=none` is not supported: a Container/VM needs a network, over which `docker exec` reaches the VM
       - [+] Dual-stack (IPv4 and IPv6) networking is supported, automatically, where the host and Docker are already configured for IPv6 (see `--env=RUNCVM_IPV6=<0|1>`)
       - [-] IPv6-only networks (i.e. with no IPv4 connectivity at all) are not supported: a working IPv4 leg is required
