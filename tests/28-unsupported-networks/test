@@ -12,6 +12,13 @@
   fails with exit status 241 and an explanation, before the VM starts.
   (--internal networks, which have no default route, are supported: see
   tests/47-internal-network.)
+- Container interface names that RunCVM cannot build on (Docker 28 and
+  later name an interface with the endpoint driver option
+  com.docker.network.endpoint.ifname; Podman with interface_name): one
+  longer than 11 characters, one with a character that nft cannot take
+  in a quoted string ('a\\b'), and one that is the name RunCVM gives another interface's tap
+  device ('lan' and 'tap-lan'). Each fails with exit status 241 and an
+  explanation, before the VM starts.
 
 Run against a RunCVM that does not reject --network=host, the host case
 would itself reconfigure the host's network. That case therefore runs only
@@ -29,6 +36,11 @@ import framework as t  # noqa: E402
 
 HOST_MESSAGE = "The host's network namespace (e.g. --network=host) is not supported"
 NO_NETWORK_MESSAGE = "RunCVM: Error: the container has no network interface"
+IFNAME_MESSAGES = {
+    "long": "has a name longer than 11 characters",
+    "chars": "which RunCVM's firewall rules cannot name",
+    "clash": "has the name that RunCVM gives a device for interface",
+}
 TIMEOUT = 600 if t.ACCEL == "tcg" else 120
 
 
@@ -49,6 +61,30 @@ def check_failure(desc, r, status, message):
 
 
 check_failure("--network=none", run("none", "--network=none"), 241, NO_NETWORK_MESSAGE)
+
+
+def network_opt(net, ifname):
+    """The --network option that attaches net with the container interface named ifname."""
+    if t.ENGINE == "podman":
+        return "--network=%s:interface_name=%s" % (net, ifname)
+    return "--network=name=%s,driver-opt=com.docker.network.endpoint.ifname=%s" % (net, ifname)
+
+
+version = t.docker("version", "--format", "{{.Server.Version}}").stdout.strip() if t.ENGINE == "docker" else ""
+m = re.match(r"(\d+)\.", version)
+if t.ENGINE == "podman" or (m and int(m.group(1)) >= 28):
+    ifname_nets = [t.unique("ifname-a"), t.unique("ifname-b")]
+    for net in ifname_nets:
+        t.docker("network", "create", *t.labels(), net, check=True)
+        t.cleanup_network(net)
+    for key, desc, opts in (
+            ("long", "interface name longer than 11 characters", [network_opt(ifname_nets[0], "abcdefghijkl")]),
+            ("chars", "interface name 'a\\b'", [network_opt(ifname_nets[0], "a\\b")]),
+            ("clash", "interfaces 'lan' and 'tap-lan'",
+             [network_opt(ifname_nets[0], "lan"), network_opt(ifname_nets[1], "tap-lan")])):
+        check_failure(desc, run("ifname-" + key, *opts), 241, IFNAME_MESSAGES[key])
+else:
+    t.skip_check("container interface names", "needs Docker 28 or later (com.docker.network.endpoint.ifname)")
 
 if t.ENGINE == "podman":
     # Podman's info names only its default OCI runtime; RunCVM is installed in /opt/runcvm.
