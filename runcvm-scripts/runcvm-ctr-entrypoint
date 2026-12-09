@@ -126,6 +126,30 @@ if [ -z "$DOCKER_SVC_IF" ]; then
   exit $EXIT_CONFIG_ERROR
 fi
 
+# RunCVM names a tap device 'tap-<interface>' and a bridge 'br-<interface>' for each container
+# interface, and names some interfaces in nft rules, in double quotes. An engine can give an
+# interface another name than eth0, eth1, ... (Docker 28 and later: the endpoint driver option
+# com.docker.network.endpoint.ifname; Podman: interface_name). So each name must leave room for
+# the 'tap-' prefix in Linux's 15 characters, have no character that nft cannot take in a quoted
+# string ('"' or '\'), and not be one of the names that RunCVM gives another interface.
+mapfile -t CTR_IFS < <(ip -json link show | jq -r '.[] | select(.ifname != "lo") | .ifname')
+for if in "${CTR_IFS[@]}"; do
+  if [ ${#if} -gt 11 ]; then
+    echo "RunCVM: Error: the container's network interface '$if' has a name longer than 11 characters; RunCVM names a device 'tap-$if' for it, and Linux allows 15 characters: give the interface a shorter name" >&2
+    exit $EXIT_CONFIG_ERROR
+  fi
+  if [[ "$if" == *[\"\\]* ]]; then
+    echo "RunCVM: Error: the container's network interface '$if' has a name with a '\"' or '\\' character, which RunCVM's firewall rules cannot name: give the interface another name" >&2
+    exit $EXIT_CONFIG_ERROR
+  fi
+  for other in "${CTR_IFS[@]}"; do
+    if [ "$if" = "tap-$other" ] || [ "$if" = "br-$other" ]; then
+      echo "RunCVM: Error: the container's network interface '$if' has the name that RunCVM gives a device for interface '$other': give one of the interfaces another name" >&2
+      exit $EXIT_CONFIG_ERROR
+    fi
+  done
+done
+
 # Identify IPv6 default gateway device and IP address, if any.
 read -r DOCKER_GW_IF6 DOCKER_GW_IF6_IP < \
   <(ip -6 -json route show default | jq -r '.[0] | [.dev, .gateway] | @tsv')
