@@ -7,6 +7,9 @@ host is forwarded to the VM's address, so the container's firewall rules must pi
 connection out of the bridge and hand it to QEMU. The test reads QEMU's RFB greeting through
 the published port, on the default bridge network and on a user-defined network with display
 1, with and without --init, and checks that 'docker exec' still works.
+
+A display number that is not a decimal number fails with RunCVM's own error (exit status 241)
+before the VM starts, and is not evaluated: an expression in it has no effect.
 """
 
 import os
@@ -56,5 +59,18 @@ cases = [(net, display, init) for net, display in ((None, 0), (network, 1)) for 
 for results in t.parallel(case, cases, remove=True):
     for desc, expected, actual in results:
         t.check(desc, expected, actual)
+
+# A display number that bash arithmetic would evaluate as an expression. Evaluated, it prints
+# 'display-evaluated'; RunCVM's message, which repeats the value, does not contain that text.
+BAD_DISPLAY = 'a[$(echo display-ev""aluated >&2)]'
+r = t.docker("run", "--rm", "--name", t.unique("vnc-bad"), *t.labels(), "--runtime=" + t.RUNTIME,
+             *t.vm_opts(), "--env=RUNCVM_DISPLAY_MODE=vnc", "--env=RUNCVM_QEMU_VNC_DISPLAY=" + BAD_DISPLAY,
+             "alpine", "echo", "workload-ran", timeout=BOOT_TIMEOUT)
+t.check("display %s: exit status" % BAD_DISPLAY, 241, r.returncode)
+if not t.check("display %s: RunCVM's message" % BAD_DISPLAY, True,
+               "is not a VNC display number" in r.stdout):
+    t.log("output:\n%s" % r.stdout)
+t.check("display %s: not evaluated" % BAD_DISPLAY, False, "display-evaluated" in r.stdout)
+t.check("display %s: workload did not run" % BAD_DISPLAY, False, "workload-ran" in r.stdout)
 
 t.finish()
