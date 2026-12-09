@@ -27,6 +27,8 @@ gateway Docker gives a container so attached. Checks:
 - The VMs reach each other by name in both directions (vm1 and vm2, and
   vm1 and vm3), vm2 reaches vm1 by its alias, and each sees the other's
   own address on a network they share.
+- vm2, whose '--dns' server is on network b (which does not hold its
+  default route), resolves a name through that server.
 - vm1 and vm2 exchange 8900-byte pings across the internal network, and
   1372-byte pings (1400 less IP and ICMP headers) across the 1400-byte
   one. 4 MB transfers over TCP arrive intact: between vm1 and vm2 in each
@@ -69,6 +71,7 @@ SERVERS = ("head -c 4194304 /dev/urandom >/tmp/data && md5sum </tmp/data | cut -
 octet = random.randint(100, 250)
 SUBNET = {"a": "10.%d.1.0/24" % octet, "b": "10.%d.2.0/24" % octet, "c": "10.%d.3.0/24" % octet}
 FIXED_IP = "10.%d.1.50" % octet
+DNS_B_IP = "10.%d.2.53" % octet  # a DNS server on network b, which vm2 has as its --dns server
 SUBNET6 = "fd%02x:%04x:%04x::/64" % (random.randint(0, 255), random.randint(0, 65535), random.randint(0, 65535))
 MTU = {"a": "1400", "b": "9000", "c": "1500"}
 net = {k: t.unique("net-" + k).lower() for k in "abc"}
@@ -119,9 +122,12 @@ def start(args):
     return t.wait_for_exec(name, BOOT_TIMEOUT) if vm else True
 
 
+dns_b = t.unique("dns-b").lower()
+t.check("a DNS server starts on network b", True, t.dns_server(dns_b, "--network", net["b"], "--ip", DNS_B_IP))
+
 CONTAINERS = [
     (vm1, VM1_NETWORKS + ["-p", "127.0.0.1::80"], True),
-    (vm2, VM2_NETWORKS, True),
+    (vm2, VM2_NETWORKS + ["--dns", DNS_B_IP], True),
     (vm3, VM3_NETWORKS, True),
     (vm4, VM4_NETWORKS, True),
 ] + [(peer[k], ["--network", net[k]], False) for k in "abc"] + [
@@ -236,6 +242,11 @@ for src, dst, shared in ((vm1, vm2, "ab"), (vm2, vm1, "ab"), (vm1, vm3, "ac"), (
     t.check("%s sees %s's own address" % (d_label, s_label), True,
             any(seen(docker_addr(src, net[k]), conns) for k in shared))
 t.check("vm2 reaches vm1 by its alias", vm1, ex(vm2, "nc", "-w", "5", ALIAS, "80"))
+
+# vm2's --dns server is on network b, which does not hold vm2's default route: Docker's DNS reaches
+# it through network b's subnet route in the container.
+t.check("vm2 resolves a name through its --dns server on network b", t.DNS_TEST_ADDR,
+        (ex(vm2, "getent", "hosts", t.DNS_TEST_NAME).split() or [""])[0])
 for k in "abc":
     t.check("vm1 from network %s's peer: 4 MB intact" % k, True,
             transfer_ok(peer[k], vm1, docker_addr(peer[k], net[k])))
