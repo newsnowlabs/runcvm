@@ -27,6 +27,11 @@ same checks apply through each.
 With Docker 28 and later, a further Container/VM's interface is named 'tap-lan', like one of
 RunCVM's own tap devices. Through each MAC, the peer still cannot connect to port 22222.
 
+A fourth Container/VM and the peer set up matching VLAN interfaces on their network interface:
+one with a single 802.1Q tag, and one with two stacked tags, each with an address of its own.
+Through each, the peer reaches port 8080 where the frames can reach the VM, and cannot connect to
+port 22222. Where the host's or the VM's kernel has no VLAN support, these checks are skipped.
+
 Each Container/VM runs with IPv4 forwarding on in the container's network namespace, so that the
 container routes these frames whatever the host's setting.
 """
@@ -199,5 +204,39 @@ else:
                 t.docker("exec", peer, "arp", "-d", tap_addr)
     else:
         t.log(r.stdout + t.docker("logs", vm_tap).stdout)
+
+# VLANs: a single tag on 10.98.0.0/24, and two stacked tags on 10.99.0.0/24, set up in the peer's
+# and the VM's network interface. The bridge rule must find the TCP header under the tags.
+VLAN_SETUP = ("set -e; ip link add link eth0 name v10 type vlan id 10; "
+              "ip link add link v10 name v1020 type vlan id 20; ip link set v10 up; ip link set v1020 up; "
+              "ip addr add 10.98.0.$1/24 dev v10; ip addr add 10.99.0.$1/24 dev v1020")
+VLAN_CASES = (("a single VLAN tag", "10.98.0.2"), ("two stacked VLAN tags", "10.99.0.2"))
+vm_vlan = t.unique("vm-vlan")
+t.cleanup_container(vm_vlan)
+r = t.docker("run", "-d", "--name", vm_vlan, *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
+             "--network", network, "alpine", "sh", "-c", LISTEN)
+if not t.check("VLANs: Container/VM starts", True, r.returncode == 0 and t.wait_for_exec(vm_vlan, BOOT_TIMEOUT)):
+    t.log(r.stdout + t.docker("logs", vm_vlan).stdout)
+elif t.docker("exec", peer, "sh", "-c", VLAN_SETUP, "sh", "1").returncode != 0:
+    for desc, _ in VLAN_CASES:
+        t.skip_check("VLANs, %s: peer cannot connect to dropbear's port" % desc,
+                     "the host's kernel has no VLAN support for the peer")
+elif t.docker("exec", vm_vlan, "sh", "-c", VLAN_SETUP, "sh", "2").returncode != 0:
+    for desc, _ in VLAN_CASES:
+        t.skip_check("VLANs, %s: peer cannot connect to dropbear's port" % desc,
+                     "the VM's kernel has no VLAN support")
+else:
+    for desc, target in VLAN_CASES:
+        text = {}
+
+        def answers():
+            text["v"] = t.docker("exec", peer, "nc", "-w", "5", target, "8080").stdout.strip()
+            return text["v"] == "open"
+
+        if desc == VLAN_CASES[0][0]:
+            t.wait_for("the VM's workload answering through %s" % desc, LISTEN_TIMEOUT, answers)
+            t.check("VLANs, %s: peer reaches the workload's port 8080" % desc, "open", text.get("v", ""))
+        dropbear = t.docker("exec", peer, "nc", "-z", "-w", "5", target, str(SSHD_PORT)).returncode
+        t.check("VLANs, %s: peer cannot connect to dropbear's port %d" % (desc, SSHD_PORT), True, dropbear != 0)
 
 t.finish()
