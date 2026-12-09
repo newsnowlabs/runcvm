@@ -657,6 +657,8 @@ The LAN reaches the Container/VM directly, by its address. `docker exec` reaches
 
 To do this, RunCVM gives the VM one route of its own: a route on the link to RunCVM's DNS address (`169.254.53.53`, or the value of `RUNCVM_DNS_IP`), in the VM's `local` routing table. The kernel looks in that table before the `main` table, so the route takes precedence over the default route. `ip route` shows only the `main` table, so it shows the routes that Docker configured and not this route. To see the route, use `ip route show table local` or `ip route get 169.254.53.53`. If software in the VM flushes the `main` table, for example a DHCP client, the route stays.
 
+Some traffic starts in the container, not in the VM: VNC replies from QEMU, and the queries that Docker's DNS sends to a `--dns` server. The macvlan interface receives only frames for its own MAC address, which the VM holds. So RunCVM sends the container's ARP requests from that MAC address, as ARP probes (sender address `0.0.0.0`), and delivers the replies to probes to the container. The LAN's replies to a probe do not show which host sent the probe. So the container also receives the replies to the VM's own ARP probes, except for a probe for the VM's Docker address. Software in the VM that probes for another address, for example to detect an address conflict before it uses a DHCP lease, does not find the conflict.
+
 The host cannot reach its own macvlan Container/VMs, and they cannot reach the host, although both reach the rest of the LAN. This is a property of the macvlan driver, which does not pass traffic between the parent interface and its own children. To give the host access, add a macvlan interface on the same parent, in bridge mode, and move the host's address onto it:
 
 ```console

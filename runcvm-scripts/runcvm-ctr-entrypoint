@@ -171,6 +171,8 @@ VM_NIC_MACS=()
 
 # The interfaces for the rules for Docker's DNS queries, below
 DNS_NAT_IFS=()
+# The macvlan interfaces for the ARP rules for the container's own traffic, below
+MACVLAN_IFS=()
 
 for if in $(ip -json link show | jq -r '.[] | .ifname')
 do
@@ -241,6 +243,12 @@ do
     DNS_NAT_IFS+=("$if $DOCKER_IF_IP $BR_MAC")
   else
     DNS_NAT_IFS+=("$if $DOCKER_IF_IP $DOCKER_IF_MAC")
+  fi
+
+  # A macvlan interface receives only frames addressed to its own MAC, which the VM takes. Record
+  # the interface, the VM's address on it, its MAC and the bridge's MAC, for the ARP rules below.
+  if [ "$DOCKER_IF_DRIVER" = "macvlan" ] && [ "$VM_TAKES_IF_MAC" = "1" ]; then
+    MACVLAN_IFS+=("$if $DOCKER_IF_IP $DOCKER_IF_MAC $BR_MAC")
   fi
 
   # Capture a global IPv6 address for this interface, if any. Absence of a
@@ -491,6 +499,20 @@ if [ "$DNS_NAT" = "1" ]; then
   done
 fi
 
+# The container's own traffic to the LAN on a macvlan network (e.g. QEMU's VNC server's replies, and
+# Docker's DNS queries to upstream servers): the container sends its ARP requests from the bridge's
+# MAC, as ARP probes (see the arp rule below). The LAN answers a probe to the MAC that sent it. The
+# macvlan interface does not receive frames for the bridge's MAC, so the answer does not arrive.
+# The output rule sends the container's ARP requests from the interface's MAC, which the VM holds.
+# The prerouting rule delivers the answers to the container: ARP replies to a probe (target
+# address 0.0.0.0), except for a probe for the VM's own address, which only the VM sends.
+BRIDGE_OUTPUT_RULES=""
+for entry in "${MACVLAN_IFS[@]}"; do
+  read -r mv_if mv_ip mv_mac mv_br_mac <<<"$entry"
+  BRIDGE_OUTPUT_RULES+=$'\n'"oifname \"$mv_if\" arp operation request ether saddr set $mv_mac arp saddr ether set $mv_mac comment \"macvlan: send the container's ARP requests from the MAC the interface receives\""
+  BRIDGE_RULES+=$'\n'"iifname \"$mv_if\" arp operation reply arp daddr ip 0.0.0.0 arp saddr ip != $mv_ip ether daddr set $mv_br_mac meta pkttype set host comment \"macvlan: deliver replies to the container's ARP requests to the container\""
+done
+
 if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISPLAY"; then
   VNC_PORT=$((RUNCVM_QEMU_VNC_DISPLAY+5900))
   BRIDGE_RULES+=$'\n'$(divert "$QEMU_BRIDGE_IF" "$QEMU_BRIDGE_IF_IP" "tcp dport $VNC_PORT" "VNC: deliver connections to QEMU")
@@ -510,6 +532,10 @@ table bridge runcvm {
   chain prerouting {
     type filter hook prerouting priority dstnat; policy accept;
     $BRIDGE_RULES
+  }
+  chain output {
+    type filter hook output priority filter; policy accept;
+    $BRIDGE_OUTPUT_RULES
   }
   # The VM's dropbear, which serves 'docker exec', listens on every address of the VM: drop TCP to
   # its port in every frame bridged to the VM, on any of its networks, so that other containers and
