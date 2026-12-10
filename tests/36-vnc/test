@@ -46,6 +46,8 @@ def case(args):
                  *(["--init"] if init else []), *(["--network", net] if net else []),
                  "--env=RUNCVM_DISPLAY_MODE=vnc", "--env=RUNCVM_QEMU_VNC_DISPLAY=%d" % display,
                  "-p", "127.0.0.1::%d" % vnc_port, "alpine", "sleep", "600")
+    if r.returncode != 0:
+        t.log("%s: run failed (exit status %d): %s" % (desc, r.returncode, r.stdout.strip()))
     if r.returncode != 0 or not t.wait_for_exec(name, BOOT_TIMEOUT):
         return [("%s: Container/VM starts and accepts 'docker exec'" % desc, True, False)]
     port = t.docker("port", name, "%d/tcp" % vnc_port).stdout.strip().rsplit(":", 1)[-1]
