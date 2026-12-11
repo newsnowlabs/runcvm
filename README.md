@@ -1229,6 +1229,8 @@ Selects a QEMU guest VGA adaptor: `none`, `virtio`, `std`, `cirrus`. Can be used
 
 With `--env=RUNCVM_DISPLAY_MODE=vnc`, overrides the VNC display number (and hence `<guestport>`).
 
+`<display>` is a decimal number from 0 to 59635. RunCVM does not start a Container/VM with another value.
+
 With `--env=RUNCVM_DISPLAY_MODE=headless`, specifies also that a VNC server should also be launched with the given display number.
 
 ### RUNCVM_QEMU_DISPLAY

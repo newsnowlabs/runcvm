@@ -403,8 +403,25 @@ if [ "$RUNCVM_DNS" = "1" ]; then
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP udp dport 53 redirect comment \"DNS: hand the VM's requests to dnsmasq\""
 fi
 
-if [[ "$RUNCVM_DISPLAY_MODE" = "vnc" ]] || is_natural_int "$RUNCVM_QEMU_VNC_DISPLAY"; then
-  VNC_PORT=$((RUNCVM_QEMU_VNC_DISPLAY+5900))
+# The VNC display number must be a decimal number whose port (5900 plus the number) exists. Bash
+# arithmetic evaluates a variable's value as an expression, so no other value may reach it.
+if [ -n "$RUNCVM_QEMU_VNC_DISPLAY" ]; then
+  if ! [[ "$RUNCVM_QEMU_VNC_DISPLAY" =~ ^[0-9]{1,5}$ ]] || (( 10#$RUNCVM_QEMU_VNC_DISPLAY > 65535 - 5900 )); then
+    echo "RunCVM: Error: RUNCVM_QEMU_VNC_DISPLAY '$RUNCVM_QEMU_VNC_DISPLAY' is not a VNC display number: give a decimal number from 0 to $((65535 - 5900))" >&2
+    exit $EXIT_CONFIG_ERROR
+  fi
+  RUNCVM_QEMU_VNC_DISPLAY=$((10#$RUNCVM_QEMU_VNC_DISPLAY))
+fi
+
+# QEMU serves VNC only with a VGA device: in VNC display mode, virtio unless RUNCVM_QEMU_VGA names
+# another; in the other modes, only where RUNCVM_QEMU_VGA names one (see runcvm-ctr-qemu).
+if [ "$RUNCVM_DISPLAY_MODE" = "vnc" ]; then
+  VNC_VGA="${RUNCVM_QEMU_VGA:-virtio}"
+else
+  VNC_VGA="${RUNCVM_QEMU_VGA:-none}"
+fi
+if [ "$VNC_VGA" != "none" ] && { [ "$RUNCVM_DISPLAY_MODE" = "vnc" ] || [ -n "$RUNCVM_QEMU_VNC_DISPLAY" ]; }; then
+  VNC_PORT=$((${RUNCVM_QEMU_VNC_DISPLAY:-0}+5900))
   BRIDGE_RULES+=$'\n'$(divert "$QEMU_BRIDGE_IF" "$QEMU_BRIDGE_IF_IP" "tcp dport $VNC_PORT" "VNC: deliver connections to QEMU")
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $QEMU_BRIDGE_IF_IP tcp dport $VNC_PORT redirect comment \"VNC: hand connections to QEMU\""
 fi
