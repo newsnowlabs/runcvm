@@ -11,7 +11,8 @@ cluster, deploys manifest.yaml, and checks that:
 - the web Deployment runs one pod on each node;
 - each pod reaches the other pods by their pod addresses, across nodes
   (over flannel's VXLAN network between the VMs);
-- a pod reaches the web Service by its name, through CoreDNS;
+- a pod reaches the web Service by its name, through CoreDNS, within a minute
+  (CoreDNS and the Service's endpoints can become ready after the pods);
 - a container on the Docker network, run with runc, reaches the
   web-nodeport Service on each node's port 30080.
 
@@ -36,6 +37,7 @@ import framework as t  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 SLOW = t.ACCEL == "tcg"
 READY_TIMEOUT = 1500 if SLOW else 300
+SERVICE_TIMEOUT = 300 if SLOW else 60
 NODES = ["server", "agent-1", "agent-2"]
 KUBECTL = ["kubectl", "--kubeconfig", "/etc/rancher/k3s/k3s.yaml"]
 
@@ -173,9 +175,23 @@ for src in web:
         t.check(desc, dst["metadata"]["name"], r.stdout.strip())
 
 names = sorted(p["metadata"]["name"] for p in web)
-r = kubectl("exec", web[0]["metadata"]["name"], "--", "wget", "-qO-", "-T", "10",
-            "http://web.default.svc.cluster.local/")
-t.check("a pod reaches the web Service by name (through CoreDNS)", True, r.stdout.strip() in names)
+# CoreDNS and the Service's endpoints can become ready after the web pods: allow them time.
+reply = {}
+
+
+def service_answers():
+    reply["r"] = kubectl("exec", web[0]["metadata"]["name"], "--", "wget", "-qO-", "-T", "10",
+                         "http://web.default.svc.cluster.local/")
+    return reply["r"].stdout.strip() in names
+
+
+if not t.check("a pod reaches the web Service by name (through CoreDNS)", True,
+               t.wait_for("the web Service answering by name", SERVICE_TIMEOUT, service_answers, interval=5)):
+    t.log("wget: %s" % reply["r"].stdout)
+    t.log("kube-system pods: %s" % kubectl("get", "pods", "-n", "kube-system", "-o", "wide").stdout)
+    t.log("web endpoints: %s" % kubectl("get", "endpoints", "web", "-o", "wide").stdout)
+    t.log("CoreDNS's log (last 30 lines):\n%s" % kubectl("logs", "-n", "kube-system", "-l", "k8s-app=kube-dns",
+                                                          "--tail", "30").stdout)
 
 # A runc container on the cluster's Docker network reaches the NodePort Service on each node.
 for node in NODES:
