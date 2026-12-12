@@ -318,7 +318,8 @@ write_userdata() {
   if [ "$PODMAN" = pr ]; then static_set="--set pr"; fi
   cat >"$UD" <<EOF
 #!/bin/bash
-# Builds and installs RunCVM at $REF, from $REPO, under the latest Docker release, with Podman
+# Builds and installs RunCVM at $REF, from $REPO, under the pinned Docker release (the pr set of
+# tests/engines/docker/versions at $REF, or else the latest release), with Podman
 # beside Docker as PODMAN ($PODMAN) gives.
 # Progress: /var/log/runcvm-setup.log; outcome: /var/log/runcvm-setup.done or .failed.
 exec >/var/log/runcvm-setup.log 2>&1
@@ -336,8 +337,20 @@ chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys
 chmod 600 /home/ubuntu/.ssh/authorized_keys
 trap 'touch /var/log/runcvm-setup.failed' ERR
 set -e
+# The checkout first, for the pinned Docker's install script; then Docker, before Ubuntu's Podman,
+# so that Docker's packages replace no package that Podman needs.
+phase checkout
+sudo -u ubuntu git init -q /home/ubuntu/runcvm
+cd /home/ubuntu/runcvm
+sudo -u ubuntu git fetch -q --depth 1 https://github.com/$REPO.git $REF
+sudo -u ubuntu git checkout -q FETCH_HEAD
+sudo -u ubuntu git log -1 --format='%H %s'
 phase Docker
-curl -fsSL https://get.docker.com | sh
+if [ -x tests/engines/docker/install ]; then
+  tests/engines/docker/install --pr
+else
+  curl -fsSL https://get.docker.com | sh
+fi
 usermod -aG docker,kvm ubuntu
 ls -l /dev/kvm
 # Ubuntu's Podman, before RunCVM's installer, which registers RunCVM with Podman where Podman is
@@ -353,12 +366,6 @@ fi
 echo 1 >/proc/sys/vm/compact_memory
 sysctl -w vm.nr_hugepages=\$(( 1048576 / \$(awk '/^Hugepagesize:/ {print \$2}' /proc/meminfo) ))
 grep -E '^HugePages_(Total|Free)|^Hugepagesize' /proc/meminfo
-phase checkout
-sudo -u ubuntu git init -q /home/ubuntu/runcvm
-cd /home/ubuntu/runcvm
-sudo -u ubuntu git fetch -q --depth 1 https://github.com/$REPO.git $REF
-sudo -u ubuntu git checkout -q FETCH_HEAD
-sudo -u ubuntu git log -1 --format='%H %s'
 phase build
 ./build/build.sh --tag ci
 phase install
