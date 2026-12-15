@@ -158,7 +158,7 @@ replicas() {
 }
 
 # Succeed once every replica has launched, or once a node has stopped, which check_nodes then
-# reports: wait_for discards the output of what it runs.
+# reports: wait_for shows the output of what it runs only when it times out.
 replicas_launched_or_node_stopped() {
   [ -n "$(stopped_nodes)" ] || [ "$(replicas)" = "$NODES/$NODES" ]
 }
