@@ -53,10 +53,11 @@ def start(name, volume, spec):
 
 
 def churn(name):
-    """Write, remove and discard 16M of data on the disk; return fstrim's exit status."""
+    """Write, remove and discard 16M of data on the disk; return fstrim's exit status and output."""
     t.docker("exec", name, "sh", "-c",
              "dd if=/dev/urandom of=/srv/d/churn bs=1M count=16 2>/dev/null && sync && rm /srv/d/churn && sync")
-    return t.docker("exec", name, "fstrim", "/srv/d").returncode
+    r = t.docker("exec", name, "fstrim", "/srv/d")
+    return r.returncode, r.stdout
 
 
 def run(item):
@@ -73,7 +74,7 @@ def run(item):
         results["error"] = error
         return results
     results["boot"] = allocated(volume)
-    results["fstrim"] = churn(name)
+    results["fstrim"], results["fstrim-output"] = churn(name)
     results["churned"] = allocated(volume)
 
     if prealloc == "off":
@@ -105,15 +106,21 @@ for (fs, prealloc), results in zip(items, t.parallel(run, items, remove=True)):
     boot, apparent = results["boot"]
     t.check("%s: backing file is the disk's size" % mode, size, apparent)
     churned, _ = results["churned"]
+
+    def allocation(n):
+        return "%s bytes allocated of %d" % (n, size)
+
     if prealloc == "on":
-        t.check("%s: backing file fully allocated once booted" % mode, True, boot is not None and boot >= size)
+        t.check("%s: backing file fully allocated once booted" % mode, True, boot is not None and boot >= size,
+                allocation(boot))
         t.check("%s: still fully allocated after writes, removal and fstrim" % mode, True,
-                churned is not None and churned >= size)
+                churned is not None and churned >= size, allocation(churned))
     else:
-        t.check("%s: backing file sparse once booted" % mode, True, boot is not None and boot < size)
-        t.check("%s: fstrim succeeds" % mode, 0, results["fstrim"])
+        t.check("%s: backing file sparse once booted" % mode, True, boot is not None and boot < size,
+                allocation(boot))
+        t.check("%s: fstrim succeeds" % mode, 0, results["fstrim"], results["fstrim-output"])
         t.check("%s: still sparse after writes, removal and fstrim" % mode, True,
-                churned is not None and churned < size)
+                churned is not None and churned < size, allocation(churned))
 
         if "convert-error" in results:
             t.check("%s: Container/VM with prealloc=on started on the existing disk" % mode, True, False)
@@ -121,7 +128,7 @@ for (fs, prealloc), results in zip(items, t.parallel(run, items, remove=True)):
             continue
         converted, _ = results["converted"]
         t.check("%s: existing disk fully allocated with prealloc=on" % mode, True,
-                converted is not None and converted >= size)
+                converted is not None and converted >= size, allocation(converted))
         t.check("%s: existing disk keeps its contents" % mode, "kept", results["marker"])
 
 t.finish()

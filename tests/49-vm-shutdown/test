@@ -177,6 +177,7 @@ def run(c):
                      "--mount", "type=volume,src=%s,dst=/disks" % volume, "--env", "RUNCVM_DISKS=" + DISKS,
                      "alpine", "sh", "-c", CHECK, timeout=BOOT_TIMEOUT)
         result["check"] = (r.stdout.replace("\r", "").split() + ["", "", ""])[:3]
+        result["check output"] = "exit status %d\n%s" % (r.returncode, r.stdout)
     return result
 
 
@@ -201,14 +202,15 @@ for c, result in zip(CASES, t.parallel(run, CASES, remove=True)):
             c.get("least", 0) <= result["elapsed"] < c["most"])
     if c.get("disk"):
         intact, late, recoveries = result.get("check", ["", "", ""])
-        t.check("%s: unsynced file intact afterwards" % name, "intact", intact)
+        output = result.get("check output")
+        t.check("%s: unsynced file intact afterwards" % name, "intact", intact, output)
         if c.get("late"):
-            t.check("%s: file written after SIGTERM kept" % name, c["late"], late)
-        t.check("%s: disk needed no journal recovery" % name, "0", recoveries)
+            t.check("%s: file written after SIGTERM kept" % name, c["late"], late, output)
+        t.check("%s: disk needed no journal recovery" % name, "0", recoveries, output)
 
 r = t.docker("run", "--rm", *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
              "--env", "RUNCVM_SHUTDOWN=bogus", "alpine", "true")
-t.check("invalid RUNCVM_SHUTDOWN: rejected", True, r.returncode != 0)
+t.check("invalid RUNCVM_SHUTDOWN: rejected", True, r.returncode != 0, r.stdout)
 if not t.check("invalid RUNCVM_SHUTDOWN: error message", True, "RUNCVM_SHUTDOWN 'bogus' invalid" in r.stdout):
     t.log("output:\n%s" % r.stdout)
 
