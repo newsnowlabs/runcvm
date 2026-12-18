@@ -88,6 +88,15 @@ def down():
 
 # Registered first, so that it runs after down, which still needs the file.
 atexit.register(os.remove, OVERRIDE)
+
+# Podman's compose runs docker-compose against Podman's API socket, which only a running Podman
+# API service (e.g. systemd's podman.socket) provides. ('podman info' reports the socket as
+# existing even where it does not.)
+if t.ENGINE == "podman":
+    r = compose("ls", timeout=60)
+    if r.returncode != 0 and "failed to connect to the docker API" in r.stdout:
+        t.skip("Podman's compose cannot reach Podman's API socket (no Podman API service runs)")
+
 atexit.register(down)
 
 # Load the images into the images volume, as one archive that k3s imports as each node starts.
