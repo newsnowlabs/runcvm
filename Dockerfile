@@ -32,12 +32,8 @@ ARG KERNEL_MODULE_COMPRESSION=xz
 ARG APORTS_URL=https://gitlab.alpinelinux.org/alpine/aports.git
 ARG ALPINE_DISTFILES_MIRROR=
 
-# The aports commits the Alpine build stages check out: commits on the <version>-stable branch of
-# ALPINE_VERSION (APORTS_REF) and of ALPINE_KERNEL_VERSION (APORTS_KERNEL_REF), so that a new
-# commit on the branch cannot change or break the build. To take Alpine's newer packages (e.g. a
-# security upgrade), move them to a later commit on the branch, and check that RunCVM's patches
-# still apply. Dropbear 2026.94 and later have no plugin support, which RunCVM's dropbear uses
-# (the EPKA plugin), so APORTS_REF must give dropbear 2026.91 (3.24-stable before 2026.94).
+# The aports commits the Alpine build stages check out, on the <version>-stable branch of
+# ALPINE_VERSION (APORTS_REF) and of ALPINE_KERNEL_VERSION (APORTS_KERNEL_REF)
 ARG APORTS_REF=a48e888d13f9b7ed32ce693a2d884f93846f5448
 ARG APORTS_KERNEL_REF=a48e888d13f9b7ed32ce693a2d884f93846f5448
 
