@@ -10,8 +10,11 @@ arm64 tests on a `.metal` host that it launches for the run and terminates after
 2. `launch launch` reaps any host of its group left past its expiry (the workflow sets `REAP=1`),
    then launches a spot host for the instance types in `TYPES`, choosing where by AWS's spot
    placement score (how likely a pool is to have capacity and run without interruption) and then
-   by price: the availability zones AWS scores highest come first, cheapest within a score, and
-   the rest follow cheapest-first, across every region enabled in the account. It repeats the
+   by cost: the availability zones AWS scores highest come first, cheapest within a score, and
+   the rest follow cheapest-first, across every region enabled in the account. The cost is the
+   spot price plus the region's price for the host's root volume: gp3 storage, and the IOPS and
+   throughput above gp3's baseline (`ROOT_IOPS`, `ROOT_THROUGHPUT`). This volume price differs
+   by region, and is a large part of the total. It repeats the
    whole ordered pass `SPOT_PASSES` times, since capacity frees up over minutes, and falls back
    to on-demand only when every spot attempt fails. The host builds and installs RunCVM at the
    commit under test.
@@ -19,10 +22,10 @@ arm64 tests on a `.metal` host that it launches for the run and terminates after
 4. `run-shards` runs the tests on the host over SSH, in 8 shards at once; a shard given no tests
    runs nothing.
 5. `launch teardown` terminates the host, revokes its SSH rule, and reports how long the host ran
-   and, where its price is known, about what that cost.
+   and, where its prices are known, about what that cost: the instance's and the root volume's.
 6. `summarise` turns the shards' results into annotations and a job summary, which gives the
-   host's type, region, market and price, and, where teardown reported them, its run time and
-   cost.
+   host's type, region, market, price and root volume price, and, where teardown reported them,
+   its run time and cost.
 
 `launch`'s header describes its settings.
 
@@ -195,8 +198,8 @@ and roles alike. In what follows, replace `ACCOUNT_ID` with the AWS account's id
 ```
 
 `launch` reads spot prices and placement scores (`DescribeSpotPriceHistory`,
-`GetSpotPlacementScores`) and, only when `PRICE_CAP_PCT` is below 100, on-demand prices through
-the Pricing API (`pricing:GetProducts`); it uses no EC2 key pairs and no Service Quotas. The
+`GetSpotPlacementScores`), and through the Pricing API (`pricing:GetProducts`) each region's
+gp3 prices and, only when `PRICE_CAP_PCT` is below 100, on-demand prices; it uses no EC2 key pairs and no Service Quotas. The
 statements for key pairs (`ImportTaggedKeyPair`, `DeleteKeyPair`, and the key pairs in
 `ReadOnlyDiscovery` and `RunInstancesReference`), the Service Quotas actions, and the
 instance-discovery reads in `ReadOnlyDiscovery` that `launch` does not call
@@ -290,4 +293,4 @@ outbound address varies (e.g. several gateways in turn), give the range in `SSH_
 `SSH_CIDR=192.0.2.0/24`. Hosts launched by hand are in group `manual` unless `GROUP` says
 otherwise, and terminate
 themselves after `MAX_MINUTES` (120 by default) if not torn down first. `launch scan` shows the
-ordered candidates (score, price, region, AZ, type) without launching anything.
+ordered candidates (score, cost, spot price, region, AZ, type) without launching anything.
