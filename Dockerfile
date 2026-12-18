@@ -32,6 +32,18 @@ ARG KERNEL_MODULE_COMPRESSION=xz
 ARG APORTS_URL=https://gitlab.alpinelinux.org/alpine/aports.git
 ARG ALPINE_DISTFILES_MIRROR=
 
+# The aports commits the Alpine build stages check out: commits on the <version>-stable branch of
+# ALPINE_VERSION (APORTS_REF) and of ALPINE_KERNEL_VERSION (APORTS_KERNEL_REF), so that a new
+# commit on the branch cannot change or break the build. To take Alpine's newer packages (e.g. a
+# security upgrade), move them to a later commit on the branch, and check that RunCVM's patches
+# still apply. Dropbear 2026.94 and later have no plugin support, which RunCVM's dropbear uses
+# (the EPKA plugin), so APORTS_REF must give dropbear 2026.91 (3.24-stable before 2026.94).
+ARG APORTS_REF=a48e888d13f9b7ed32ce693a2d884f93846f5448
+ARG APORTS_KERNEL_REF=a48e888d13f9b7ed32ce693a2d884f93846f5448
+
+# The dropbear-epka commit, for dropbear's EPKA plugin
+ARG DROPBEAR_EPKA_REF=432c8187dbc6a778b0e2bcd1d76292d0e3ae33b8
+
 # The kernel.org site the build downloads upstream sources from (e2fsprogs), as a base URL under
 # which kernel.org's /pub tree lies. The default, https://cdn.kernel.org, is kernel.org's content
 # delivery network; https://mirrors.edge.kernel.org, its mirror network, holds the same files.
@@ -45,9 +57,10 @@ FROM alpine:$ALPINE_VERSION as alpine-sdk
 # Redeclare so these are visible inside this stage's RUN
 ARG ALPINE_VERSION
 ARG APORTS_URL
+ARG APORTS_REF
 ARG ALPINE_DISTFILES_MIRROR
 
-# aports must be checked out at the stable branch matching the base image:
+# aports must be checked out at a commit on the stable branch matching the base image:
 # APKBUILDs on master can depend on abuild features that the base release
 # lacks (e.g. dropbear's nftrules subpackage).
 RUN apk update && apk add --no-cache alpine-sdk coreutils && \
@@ -56,11 +69,11 @@ RUN apk update && apk add --no-cache alpine-sdk coreutils && \
     cp -a /root/.abuild/*.pub /etc/apk/keys && \
     { [ -z "$ALPINE_DISTFILES_MIRROR" ] || \
       echo "DISTFILES_MIRROR=$ALPINE_DISTFILES_MIRROR/v${ALPINE_VERSION}" >>/etc/abuild.conf; } && \
-    git clone --depth 1 --single-branch --filter=blob:none --sparse \
-      --branch ${ALPINE_VERSION}-stable \
-      "$APORTS_URL" ~/aports && \
+    git init -q ~/aports && \
     cd ~/aports/ && \
-    git sparse-checkout set main/seabios main/dnsmasq main/dropbear community/virtiofsd
+    git sparse-checkout set main/seabios main/dnsmasq main/dropbear community/virtiofsd && \
+    git fetch -q --depth 1 --filter=blob:none "$APORTS_URL" "$APORTS_REF" && \
+    git checkout -q FETCH_HEAD
 
 # --- BUILD STAGE ---
 # Build base alpine-sdk image, at ALPINE_KERNEL_VERSION, for the patched mkinitfs's build stage
@@ -68,6 +81,7 @@ FROM alpine:$ALPINE_KERNEL_VERSION as alpine-sdk-kernel
 
 ARG ALPINE_KERNEL_VERSION
 ARG APORTS_URL
+ARG APORTS_KERNEL_REF
 ARG ALPINE_DISTFILES_MIRROR
 
 RUN apk update && apk add --no-cache alpine-sdk coreutils && \
@@ -75,11 +89,11 @@ RUN apk update && apk add --no-cache alpine-sdk coreutils && \
     cp -a /root/.abuild/*.pub /etc/apk/keys && \
     { [ -z "$ALPINE_DISTFILES_MIRROR" ] || \
       echo "DISTFILES_MIRROR=$ALPINE_DISTFILES_MIRROR/v${ALPINE_KERNEL_VERSION}" >>/etc/abuild.conf; } && \
-    git clone --depth 1 --single-branch --filter=blob:none --sparse \
-      --branch ${ALPINE_KERNEL_VERSION}-stable \
-      "$APORTS_URL" ~/aports && \
+    git init -q ~/aports && \
     cd ~/aports/ && \
-    git sparse-checkout set main/mkinitfs
+    git sparse-checkout set main/mkinitfs && \
+    git fetch -q --depth 1 --filter=blob:none "$APORTS_URL" "$APORTS_KERNEL_REF" && \
+    git checkout -q FETCH_HEAD
 
 # --- BUILD STAGE ---
 # Build patched SeaBIOS packages (x86_64 only: SeaBIOS uses the ISA bus, which ARM64 lacks)
@@ -143,6 +157,8 @@ EOF
 # /etc/shadow, /etc/shells or authorized_keys
 FROM alpine-sdk as alpine-dropbear
 
+ARG DROPBEAR_EPKA_REF
+
 ADD patches/dropbear/runcvm.patch /root/aports/main/dropbear/runcvm.patch
 
 RUN <<EOF
@@ -154,8 +170,10 @@ echo 'source="${source}runcvm.patch"' >>APKBUILD
 abuild -rFf
 
 cd /root
-git clone https://github.com/fabriziobertocci/dropbear-epka.git
+git init -q dropbear-epka
 cd dropbear-epka
+git fetch -q --depth 1 https://github.com/fabriziobertocci/dropbear-epka.git "$DROPBEAR_EPKA_REF"
+git checkout -q FETCH_HEAD
 apk add --no-cache automake autoconf libtool
 libtoolize --force
 aclocal
