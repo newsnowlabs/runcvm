@@ -14,7 +14,15 @@ arm64 tests on a `.metal` host that it launches for the run and terminates after
    the rest follow cheapest-first, across every region enabled in the account. The cost is the
    spot price plus the region's price for the host's root volume: gp3 storage, and the IOPS and
    throughput above gp3's baseline (`ROOT_IOPS`, `ROOT_THROUGHPUT`). This volume price differs
-   by region, and is a large part of the total. It repeats the
+   by region, and is a large part of the total.
+
+   The "d" types (`c6gd.metal`, `c7gd.metal`) have local NVMe disks (instance store), which
+   cost nothing extra and are much faster than the root volume. On such a host, a boot step
+   joins the disks as one RAID 0 device and puts the storage of Docker, containerd and Podman
+   (`/var/lib/docker`, `/var/lib/containerd`, `/var/lib/containers`) and the RunCVM checkout
+   on it, before it installs anything. Its root volume is then small
+   (`LOCAL_ROOT_SIZE`, 30 GB) at gp3's baseline, so its volume price is close to nothing. The
+   disks' contents are lost when the host terminates, as the root volume's are. It repeats the
    whole ordered pass `SPOT_PASSES` times, since capacity frees up over minutes, and falls back
    to on-demand only when every spot attempt fails. The host builds and installs RunCVM at the
    commit under test.
@@ -77,7 +85,7 @@ Every instance, volume and security group `launch` creates is tagged `Project=ru
 IAM policy below lets it create instances, volumes and security groups only with that tag, add
 tags only as it creates them, and terminate, delete or change only resources carrying it, so it
 cannot terminate, delete or modify anything else in the account. It lets it launch only the instance types in
-`TYPES` (`c6g.metal` and `c7g.metal`), so that leaked credentials could not launch costlier
+`TYPES` (`c6g.metal`, `c7g.metal`, `c6gd.metal` and `c7gd.metal`), so that leaked credentials could not launch costlier
 ones; to consider another type, add it to both. The type condition has a statement of its own,
 apart from the volume's: a volume has no instance type, so the condition would refuse it. Its
 `Describe*` and pricing reads cannot be scoped: EC2 does not support resource-level permissions
@@ -124,7 +132,7 @@ and roles alike. In what follows, replace `ACCOUNT_ID` with the AWS account's id
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Project": "runcvm-ci",
-          "ec2:InstanceType": ["c6g.metal", "c7g.metal"]
+          "ec2:InstanceType": ["c6g.metal", "c7g.metal", "c6gd.metal", "c7gd.metal"]
         }
       }
     },
