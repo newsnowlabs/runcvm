@@ -60,10 +60,13 @@ save = subprocess.Popen(["docker", "save", "alpine"], stdout=subprocess.PIPE)
 load = subprocess.run(["docker", "exec", "-i", name, "docker", "load"], stdin=save.stdout,
                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=TIMEOUT)
 save.wait()
-t.check("alpine image loaded into the VM's Docker", True, "Loaded image" in load.stdout)
+t.check("alpine image loaded into the VM's Docker", True, "Loaded image" in load.stdout,
+        "exit status %d\n%s" % (load.returncode, load.stdout))
 t.check("container runs in the VM's Docker", "inner-ok",
         ex("docker", "run", "--rm", "alpine", "echo", "inner-ok").stdout.strip())
 t.check("Docker's data is on the disk", True,
-        ex("sh", "-c", "[ -n \"$(ls -A /.runcvm/disks/0/var-lib-docker)\" ]").returncode == 0)
+        ex("sh", "-c", "[ -n \"$(ls -A /.runcvm/disks/0/var-lib-docker)\" ]").returncode == 0,
+        lambda: ex("sh", "-c", "ls -la /.runcvm/disks/0 /.runcvm/disks/0/var-lib-docker 2>&1; "
+                               "df -h /.runcvm/disks/0 /var/lib/docker").stdout)
 
 t.finish()

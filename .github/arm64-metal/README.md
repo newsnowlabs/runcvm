@@ -1,17 +1,28 @@
 # arm64 tests on AWS Graviton bare metal
 
 RunCVM needs `/dev/kvm` to run Container/VMs at full speed. GitHub's arm64 runners have none;
-AWS's bare-metal arm64 (Graviton) instances, the `.metal` types, do. The workflow
-`.github/workflows/arm64-metal.yml` therefore runs RunCVM's arm64 tests on a `.metal` host that
-it launches for the run and terminates afterwards:
+AWS's bare-metal arm64 (Graviton) instances, the `.metal` types, do. The AWS job of the
+workflow `.github/workflows/ci.yml` (`CI / AWS · arm64 · all · 1–8/8`) therefore runs RunCVM's
+arm64 tests on a `.metal` host that it launches for the run and terminates afterwards:
 
 1. A GitHub-hosted runner assumes an AWS IAM role by OpenID Connect (no AWS credential is stored
    in GitHub).
 2. `launch launch` reaps any host of its group left past its expiry (the workflow sets `REAP=1`),
    then launches a spot host for the instance types in `TYPES`, choosing where by AWS's spot
    placement score (how likely a pool is to have capacity and run without interruption) and then
-   by price: the availability zones AWS scores highest come first, cheapest within a score, and
-   the rest follow cheapest-first, across every region enabled in the account. It repeats the
+   by cost: the availability zones AWS scores highest come first, cheapest within a score, and
+   the rest follow cheapest-first, across every region enabled in the account. The cost is the
+   spot price plus the region's price for the host's root volume: gp3 storage, and the IOPS and
+   throughput above gp3's baseline (`ROOT_IOPS`, `ROOT_THROUGHPUT`). This volume price differs
+   by region, and is a large part of the total.
+
+   The "d" types (`c6gd.metal`, `c7gd.metal`) have local NVMe disks (instance store), which
+   cost nothing extra and are much faster than the root volume. On such a host, a boot step
+   joins the disks as one RAID 0 device and puts the storage of Docker, containerd and Podman
+   (`/var/lib/docker`, `/var/lib/containerd`, `/var/lib/containers`) and the RunCVM checkout
+   on it, before it installs anything. Its root volume is then small
+   (`LOCAL_ROOT_SIZE`, 30 GB) at gp3's baseline, so its volume price is close to nothing. The
+   disks' contents are lost when the host terminates, as the root volume's are. It repeats the
    whole ordered pass `SPOT_PASSES` times, since capacity frees up over minutes, and falls back
    to on-demand only when every spot attempt fails. The host builds and installs RunCVM at the
    commit under test.
@@ -19,29 +30,34 @@ it launches for the run and terminates afterwards:
 4. `run-shards` runs the tests on the host over SSH, in 8 shards at once; a shard given no tests
    runs nothing.
 5. `launch teardown` terminates the host, revokes its SSH rule, and reports how long the host ran
-   and, where its price is known, about what that cost.
+   and, where its prices are known, about what that cost: the instance's and the root volume's.
 6. `summarise` turns the shards' results into annotations and a job summary, which gives the
-   host's type, region, market and price, and, where teardown reported them, its run time and
-   cost.
+   host's type, region, market, price and root volume price, and, where teardown reported them,
+   its run time and cost.
 
 `launch`'s header describes its settings.
 
 ## When it runs
 
-Nightly (every tier, on `main`); on pull requests labelled `ci:arm64` (the core tier, or the
-tier that `ci:extended` or `ci:all` selects); and by hand from the Actions tab, on `main`. Pull
-requests from forks are skipped: GitHub gives them no OIDC token.
+The AWS job runs at these times:
+
+- Nightly, on `main`: every tier.
+- On pull requests: the core tier. If the pull request has `ci:extended` or `ci:all`, the job
+  runs that tier. A pull request with `ci:-arm64` does not run the job.
+- By hand from the Actions tab, on any branch: set the `hosts` input to `AWS` or `GH and AWS`.
+
+The job does not run for pull requests from forks. GitHub gives them no OIDC token.
 
 The tests run under each engine in turn, on the same host, as for `ci.yml`'s tests:
 
 - Docker: every run.
-- Ubuntu's Podman: nightly, with `ci:podman` or `ci:podman:all` as well as `ci:arm64`, or by
-  hand with the `podman` input `system` or `all`.
-- Each static Podman build pinned in `tests/engines/podman/static-versions`: in Saturday's (UTC)
-  nightly run, with `ci:podman:all` as well as `ci:arm64`, or by hand with the `podman` input
-  `all`.
+- The static Podman build in the `pr` set of `tests/engines/podman/static-versions`: on pull
+  requests without `ci:-podman`, or by hand with the `podman` input `pr`.
+- Ubuntu's Podman and each static Podman build in `static-versions`: nightly, on pull requests
+  with `ci:podman:all` and without `ci:-podman`, or by hand with the `podman` input `all`.
+- Ubuntu's Podman alone: by hand with the `podman` input `system`.
 
-`launch`'s setting `PODMAN` (`none`, `system` or `all`) selects the Podman that the host
+`launch`'s setting `PODMAN` (`none`, `pr`, `system` or `all`) selects the Podman that the host
 installs. The results of each engine are in `results/<engine>`, and the job summary has a
 section for each engine.
 
@@ -69,7 +85,7 @@ Every instance, volume and security group `launch` creates is tagged `Project=ru
 IAM policy below lets it create instances, volumes and security groups only with that tag, add
 tags only as it creates them, and terminate, delete or change only resources carrying it, so it
 cannot terminate, delete or modify anything else in the account. It lets it launch only the instance types in
-`TYPES` (`c6g.metal` and `c7g.metal`), so that leaked credentials could not launch costlier
+`TYPES` (`c6g.metal`, `c7g.metal`, `c6gd.metal` and `c7gd.metal`), so that leaked credentials could not launch costlier
 ones; to consider another type, add it to both. The type condition has a statement of its own,
 apart from the volume's: a volume has no instance type, so the condition would refuse it. Its
 `Describe*` and pricing reads cannot be scoped: EC2 does not support resource-level permissions
@@ -116,7 +132,7 @@ and roles alike. In what follows, replace `ACCOUNT_ID` with the AWS account's id
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Project": "runcvm-ci",
-          "ec2:InstanceType": ["c6g.metal", "c7g.metal"]
+          "ec2:InstanceType": ["c6g.metal", "c7g.metal", "c6gd.metal", "c7gd.metal"]
         }
       }
     },
@@ -190,8 +206,8 @@ and roles alike. In what follows, replace `ACCOUNT_ID` with the AWS account's id
 ```
 
 `launch` reads spot prices and placement scores (`DescribeSpotPriceHistory`,
-`GetSpotPlacementScores`) and, only when `PRICE_CAP_PCT` is below 100, on-demand prices through
-the Pricing API (`pricing:GetProducts`); it uses no EC2 key pairs and no Service Quotas. The
+`GetSpotPlacementScores`), and through the Pricing API (`pricing:GetProducts`) each region's
+gp3 prices and, only when `PRICE_CAP_PCT` is below 100, on-demand prices; it uses no EC2 key pairs and no Service Quotas. The
 statements for key pairs (`ImportTaggedKeyPair`, `DeleteKeyPair`, and the key pairs in
 `ReadOnlyDiscovery` and `RunInstancesReference`), the Service Quotas actions, and the
 instance-discovery reads in `ReadOnlyDiscovery` that `launch` does not call
@@ -210,10 +226,13 @@ aws iam create-open-id-connect-provider \
   --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
 ```
 
-Create the role with this trust policy, saved as `trust.json`, which admits this repository's `main`
-branch (nightly and manual runs) and its pull requests, and nothing else. GitHub gives no OIDC
-token to a pull request from a fork, so `pull_request` admits only pull requests from this
-repository's own branches, which only its writers can push:
+Create the role with this trust policy, saved as `trust.json`. The policy admits this
+repository's branches and its pull requests, and nothing else. The nightly run uses `main`. A run
+by hand uses the branch that it runs on. Only the repository's writers can push a branch or start
+a run by hand. Those writers can already run any workflow through a pull request. So admitting
+every branch admits no one new. GitHub gives no OIDC token to a pull request from a fork, so
+`pull_request` admits only pull requests from this repository's own branches. The pattern
+`refs/heads/*` matches every branch and no tag. This is the policy:
 
 ```json
 {
@@ -225,9 +244,11 @@ repository's own branches, which only its writers can push:
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {
         "StringEquals": {
-          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
+        },
+        "StringLike": {
           "token.actions.githubusercontent.com:sub": [
-            "repo:newsnowlabs/runcvm:ref:refs/heads/main",
+            "repo:newsnowlabs/runcvm:ref:refs/heads/*",
             "repo:newsnowlabs/runcvm:pull_request"
           ]
         }
@@ -246,14 +267,14 @@ aws iam attach-role-policy --role-name runcvm-ci-gha \
   --policy-arn arn:aws:iam::ACCOUNT_ID:policy/runcvm-ci
 ```
 
-Then give the workflow the role's ARN as a repository secret, and create the label. The ARN
-grants nothing by itself, but it holds the account id, which the public workflow log would
-show if the ARN were a variable; a secret is masked there. `gh secret set` asks for the value,
-keeping it out of the shell's history:
+Then give the workflow the role's ARN as a repository secret. The ARN grants nothing by
+itself, but it holds the account id, which the public workflow log would show if the ARN were
+a variable; a secret is masked there. `gh secret set` asks for the value, keeping it out of the
+shell's history. Also create the label `ci:-arm64`, which turns the job off for a pull request:
 
 ```bash
 gh secret set AWS_ARM64_METAL_ROLE --repo newsnowlabs/runcvm   # arn:aws:iam::ACCOUNT_ID:role/runcvm-ci-gha
-gh label create ci:arm64 --repo newsnowlabs/runcvm --description "Run the arm64 tests on an AWS Graviton bare-metal host"
+gh label create ci:-arm64 --repo newsnowlabs/runcvm --description "Run no arm64 tests (AWS host or GH arm64 runner)"
 ```
 
 ## Running by hand
@@ -270,14 +291,14 @@ scp -r -i $KEY ubuntu@<address>:results .   # each shard's results, in results/s
 .github/arm64-metal/launch teardown
 ```
 
-To run the tests under Podman too, give `launch launch` the setting `PODMAN=system` or
-`PODMAN=all`, and run `run-shards` once for each engine, with its own results directory: e.g.
-`ssh -i $KEY ubuntu@<address> RUNCVM_TEST_PODMAN=/usr/local/sbin/podman-6.2.0 bash -s -- 8
-/home/ubuntu/results/podman-6.2.0 --tier core --engine podman <.github/arm64-metal/run-shards`.
+To run the tests under Podman too, give `launch launch` the setting `PODMAN=pr`,
+`PODMAN=system` or `PODMAN=all`, and run `run-shards` once for each engine, with its own results directory: e.g.
+`ssh -i $KEY ubuntu@<address> RUNCVM_TEST_PODMAN=/usr/local/sbin/podman-5.8.10 bash -s -- 8
+/home/ubuntu/results/podman-5.8.10 --tier core --engine podman <.github/arm64-metal/run-shards`.
 
 SSH reaches the host only from the address `launch` saw as its own; where the launching host's
 outbound address varies (e.g. several gateways in turn), give the range in `SSH_CIDR`, e.g.
 `SSH_CIDR=192.0.2.0/24`. Hosts launched by hand are in group `manual` unless `GROUP` says
 otherwise, and terminate
 themselves after `MAX_MINUTES` (120 by default) if not torn down first. `launch scan` shows the
-ordered candidates (score, price, region, AZ, type) without launching anything.
+ordered candidates (score, cost, spot price, region, AZ, type) without launching anything.
