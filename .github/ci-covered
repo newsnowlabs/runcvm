@@ -13,7 +13,8 @@
 #   HEAD_SHA    the pull request's head commit
 #   BASE_SHA    the base branch's commit
 #   TESTS       this run's tests/run arguments (e.g. "--tier core")
-#   ENGINES     this run's engines, as a JSON list (e.g. ["docker","podman"])
+#   ENGINES     the engines of this run's AWS job, as a JSON list (e.g. ["docker","podman"])
+#   MATRIX      this run's GH test jobs, as a JSON list of objects (engine, shard, shards, tests)
 #   AWS         "true" if this run would run the AWS job (the pull request has no ci:-arm64 label
 #               and is not from a fork)
 #
@@ -21,8 +22,9 @@
 # run tests the head merged into the base, and a run by hand (workflow_dispatch) tests the head
 # alone, so the two test the same files only then. Each job counts from any earlier completed run
 # of ci.yml on the head commit where that job passed, whatever the run's other jobs did:
-# - GH: selftest passed; for each engine, the integration tests passed in all 3 shards, with the
-#   same tests/run arguments as this run's, or with --tier all where this run selects a tier; and
+# - GH: selftest passed; for each test job in MATRIX, the integration tests passed under its
+#   engine in its shard, with the same tests/run arguments as its own, or with --tier all where it
+#   selects a tier; and
 #   the GH arm64 job passed, with the same arguments under KVM, or with its smoke test where the
 #   runner had no KVM.
 # - AWS: the AWS job passed, with the same arguments (or --tier all, as above), under every engine
@@ -31,7 +33,7 @@
 set -o pipefail
 
 # From the environment (see above).
-: "${ENGINES:?}" "${TESTS:?}"
+: "${ENGINES:?}" "${MATRIX:?}" "${TESTS:?}"
 
 GH_ARM64_JOB="GH · arm64 · docker · 1/1"
 AWS_JOB="AWS · arm64 · all · 1–8/8"
@@ -89,23 +91,21 @@ steps_of() {
 
 # Succeeds if earlier runs passed every GH job; otherwise sets $why.
 gh_covered() {
-  local engine shard step args found
+  local engine shard tests step args found
   grep -qx 'GH · selftest' <<<"$jobs" || { why="no passed selftest"; return 1; }
-  # The test jobs' step: "Integration tests (<arguments>, <engine>, shard <n>/3)".
-  for engine in $(jq -r '.[]' <<<"$ENGINES"); do
-    for shard in 1 2 3; do
-      found=''
-      while IFS= read -r step; do
-        args=${step#Integration tests (}
-        args=${args%, "$engine", shard "$shard"/3)}
-        if [ "$args" != "$step" ] && covers "$args" "$TESTS"; then
-          found=1
-          break
-        fi
-      done < <(tr '\t' '\n' <<<"$jobs" | grep -F ", $engine, shard $shard/3)")
-      [ -n "$found" ] || { why="no passed shard $shard/3 under $engine with $TESTS"; return 1; }
-    done
-  done
+  # The test jobs' step: "Integration tests (<arguments>, <engine>, shard <n>/<shards>)".
+  while IFS=$'\t' read -r engine shard tests; do
+    found=''
+    while IFS= read -r step; do
+      args=${step#Integration tests (}
+      args=${args%, "$engine", shard "$shard")}
+      if [ "$args" != "$step" ] && covers "$args" "$tests"; then
+        found=1
+        break
+      fi
+    done < <(tr '\t' '\n' <<<"$jobs" | grep -F ", $engine, shard $shard)")
+    [ -n "$found" ] || { why="no passed shard $shard under $engine with $tests"; return 1; }
+  done < <(jq -r '.[] | [.engine, "\(.shard)/\(.shards)", .tests] | @tsv' <<<"$MATRIX")
   while IFS= read -r step; do
     case "$step" in
       "Smoke test"*) return 0 ;;
