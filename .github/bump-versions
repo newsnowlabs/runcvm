@@ -104,7 +104,7 @@ propose() {
   branch="bump/$component-$version"
   if git -C "$WORK/tree" diff --quiet; then
     log "$component $version: the change changes nothing"
-    return 1
+    return 0
   fi
   number=$(existing_pr "$branch")
   if [ -n "$number" ]; then
@@ -118,21 +118,25 @@ propose() {
     cat "$body"
     return 0
   fi
-  git -C "$WORK/tree" commit -q -a -F - <<<"$title"
-  git -C "$WORK/tree" push -q --force origin "HEAD:refs/heads/$branch"
+  git -C "$WORK/tree" commit -q -a -F - <<<"$title" || return 1
+  git -C "$WORK/tree" push -q --force origin "HEAD:refs/heads/$branch" || return 1
   local args=(--repo "$REPO" --base "$BASE" --head "$branch" --title "$title" --body-file "$body")
   [ "$DRAFT" = true ] && args+=(--draft)
   local label
   IFS=, read -ra label_list <<<"$labels"
   for label in "${label_list[@]}"; do args+=(--label "$label"); done
-  number=$(gh pr create "${args[@]}" | grep -o '[0-9]*$')
+  number=$(gh pr create "${args[@]}" | grep -o '[0-9]*$') || return 1
+  [ -n "$number" ] || { log "$component $version: no pull request number"; return 1; }
   # The squash commit message names the pull request.
   sed -i "s/(#N)\$/(#$number)/" "$body"
-  gh pr edit "$number" --repo "$REPO" --body-file "$body" >/dev/null
+  gh pr edit "$number" --repo "$REPO" --body-file "$body" >/dev/null || return 1
   log "$component $version: opened pull request #$number"
-  # The component's open pull requests for older versions
+  # The component's open pull requests for older versions: branches bump/<component>-<version>,
+  # where a version has no "-", so that no component's branches match another's (e.g. aports and
+  # aports-kernel).
   for old in $(gh pr list --repo "$REPO" --state open --limit 500 --json number,headRefName \
-      --jq ".[] | select(.headRefName != \"$branch\") | select(.headRefName | startswith(\"bump/$component-\")) | .number"); do
+      --jq ".[] | select(.headRefName != \"$branch\") | select(.headRefName | startswith(\"bump/$component-\")) |
+        select(.headRefName | ltrimstr(\"bump/$component-\") | test(\"^[^-]+\$\")) | .number"); do
     gh pr close "$old" --repo "$REPO" --comment "Superseded by #$number." >/dev/null
     log "$component: closed pull request #$old, superseded by #$number"
   done
@@ -185,7 +189,7 @@ A new major version is a policy choice: check that RunCVM supports it, and wheth
 
 Release notes: https://docs.docker.com/engine/release-notes/${new%%.*}/
 EOF
-      propose "docker-${new%%.*}" "$new" "$title" ci:docker:all "$WORK/body" || true
+      propose "docker-${new%%.*}" "$new" "$title" ci:docker:all "$WORK/body"
       continue
     fi
     [ -n "$new" ] || { log "docker $old: no release of Docker $major in Docker's repository"; continue; }
@@ -199,7 +203,7 @@ A new release of Docker Engine $major: $new. This moves the \`$set\` line of \`$
 
 Release notes: https://docs.docker.com/engine/release-notes/$major/
 EOF
-    propose "docker-$major" "$new" "$title" ci:docker:all "$WORK/body" || true
+    propose "docker-$major" "$new" "$title" ci:docker:all "$WORK/body"
   done < <(awk '!/^#/ && $1 == "docker" && ($3 == "pr" || $3 == "older") { print $3, $2 }' "$DOCKER_VERSIONS")
 }
 
@@ -222,7 +226,7 @@ A new release of Docker's \`$package\` package: $new. This moves the \`$componen
 
 Release notes: $notes
 EOF
-  propose "$component" "$new" "$title" ci:docker:all "$WORK/body" || true
+  propose "$component" "$new" "$title" ci:docker:all "$WORK/body"
 }
 
 # --- podman-<series> ---
@@ -246,7 +250,7 @@ bump_podman() {
       major_row=$(awk '/^#   [0-9]+\.x +upstream/ { print $2 }' "$PODMAN_VERSIONS")
       old=$(awk -v m="${major_row%.x}" '!/^#/ && $2 == "amd64" { split($1, v, "."); if (v[1] == m) print $1 }' "$PODMAN_VERSIONS" | newest)
     else
-      new=$(grep -F "$series." <<<"$releases" | awk -v s="$series" -F. '$1 "." $2 == s' | newest)
+      new=$(awk -v s="$series" -F. '$1 "." $2 == s' <<<"$releases" | newest)
       old=$(awk -v s="$series" '!/^#/ && $2 == "amd64" { split($1, v, "."); if (v[1] "." v[2] == s) print $1 }' "$PODMAN_VERSIONS" | newest)
     fi
     if [ -z "$old" ] || [ -z "$new" ]; then log "podman $series: no version found ($old, $new)"; continue; fi
@@ -276,7 +280,7 @@ A new release of static Podman ($PODMAN_STATIC): $new. This moves the $old lines
 
 Release: https://github.com/$PODMAN_STATIC/releases/tag/v$new
 EOF
-    propose "podman-$series" "$new" "$title" ci:podman:all "$WORK/body" || true
+    propose "podman-$series" "$new" "$title" ci:podman:all "$WORK/body"
   done < <(podman_series)
 }
 
@@ -287,7 +291,8 @@ aports_newest() {
   local branch=$1 path newest="" sha
   shift
   for path; do
-    sha=$(gh api "repos/$APORTS/commits?sha=$branch&path=$path&per_page=1" --jq '.[0].sha')
+    sha=$(gh api "repos/$APORTS/commits?sha=$branch&path=$path&per_page=1" --jq '.[0].sha // empty')
+    [ -n "$sha" ] || continue
     if [ -z "$newest" ] || [ "$(gh api "repos/$APORTS/compare/$newest...$sha" --jq .status)" = ahead ]; then
       newest=$sha
     fi
@@ -313,17 +318,19 @@ bump_aports() {
     identical|behind) return 0 ;;
     *) log "$component: $new is not on the same line as $old"; return 0 ;;
   esac
-  changes=$(for path; do
-    sha=$(gh api "repos/$APORTS/commits?sha=$new&path=$path&per_page=1" --jq '.[0].sha')
+  changes=""
+  for path; do
+    sha=$(gh api "repos/$APORTS/commits?sha=$new&path=$path&per_page=1" --jq '.[0].sha // empty')
+    [ -n "$sha" ] || continue
     [ "$(gh api "repos/$APORTS/compare/$old...$sha" --jq .status)" = ahead ] || continue
     o=$(aports_recipe "$old" "$path")
     n=$(aports_recipe "$new" "$path")
     if [ "$o" = "$n" ]; then
-      echo "- \`$path\`: ${o#* }, with changes to its other files"
+      changes+="- \`$path\`: ${o#* }, with changes to its other files"$'\n'
     else
-      echo "- \`$path\`: ${o#* } → ${n#* }"
+      changes+="- \`$path\`: ${o#* } → ${n#* }"$'\n'
     fi
-  done)
+  done
   start_change
   sed -i "s/^ARG $arg=$old\$/ARG $arg=$new/" "$WORK/tree/Dockerfile"
   title="Build: $arg moves to aports ${new:0:10} ($branch)"
@@ -336,7 +343,7 @@ $changes
 
 Changes: https://github.com/$APORTS/compare/$old...$new
 EOF
-  propose "$component" "${new:0:10}" "$title" ci:all "$WORK/body" || true
+  propose "$component" "${new:0:10}" "$title" ci:all "$WORK/body"
 }
 
 # --- Main ---
@@ -355,10 +362,22 @@ git -C "$REPO_ROOT" config user.email >/dev/null ||
 docker_packages >"$WORK/docker-packages"
 [ -s "$WORK/docker-packages" ] || { log "Docker's repository gave no packages"; exit 1; }
 
-bump_docker
-bump_docker_component containerd containerd.io https://github.com/containerd/containerd/releases
-bump_docker_component buildx docker-buildx-plugin https://github.com/docker/buildx/releases
-bump_docker_component compose docker-compose-plugin https://github.com/docker/compose/releases
-bump_podman
-bump_aports aports APORTS_REF ALPINE_VERSION main/seabios main/dnsmasq main/dropbear community/virtiofsd
-bump_aports aports-kernel APORTS_KERNEL_REF ALPINE_KERNEL_VERSION main/mkinitfs
+# Runs one component's bump, $@, in a subshell under errexit, so that its failure stops it alone.
+failed=()
+step() {
+  set +e
+  (set -e; "$@")
+  local status=$?
+  set -e
+  [ "$status" = 0 ] || { log "$1 ${2:-}: failed (exit status $status)"; failed+=("$1 ${2:-}"); }
+}
+
+step bump_docker
+step bump_docker_component containerd containerd.io https://github.com/containerd/containerd/releases
+step bump_docker_component buildx docker-buildx-plugin https://github.com/docker/buildx/releases
+step bump_docker_component compose docker-compose-plugin https://github.com/docker/compose/releases
+step bump_podman
+step bump_aports aports APORTS_REF ALPINE_VERSION main/seabios main/dnsmasq main/dropbear community/virtiofsd
+step bump_aports aports-kernel APORTS_KERNEL_REF ALPINE_KERNEL_VERSION main/mkinitfs
+
+[ "${#failed[@]}" = 0 ] || { log "failed: ${failed[*]}"; exit 1; }
