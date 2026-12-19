@@ -174,12 +174,14 @@ for (runtime, mode, init), result in zip(CASES, t.parallel(run, CASES, remove=Tr
     if not t.check("%s: prompt" % desc, True, result["started"]):
         t.log("output:\n%s" % result["output"])
         continue
-    t.check("%s: typed command echoed" % desc, True, result.get("echo"))
-    t.check("%s: typed command ran" % desc, True, result.get("ran"))
-    t.check("%s: line end" % desc, "\r\n", result.get("line end"))
+    # The session's output, with each CR shown as '\r'.
+    transcript = result["output"].replace("\r", "\\r")
+    t.check("%s: typed command echoed" % desc, True, result.get("echo"), transcript)
+    t.check("%s: typed command ran" % desc, True, result.get("ran"), transcript)
+    t.check("%s: line end" % desc, "\r\n", result.get("line end"), transcript)
     t.check("%s: window size" % desc, "" if console else "%d %d" % SIZE, result.get("size"))
     t.check("%s: window size after a change" % desc, "" if console else "%d %d" % NEW_SIZE, result.get("new size"))
-    t.check("%s: Ctrl-C interrupts a command (exit status)" % desc, "130", result.get("interrupted"))
+    t.check("%s: Ctrl-C interrupts a command (exit status)" % desc, "130", result.get("interrupted"), transcript)
     if not t.check("%s: Ctrl-D ends the session (exit status)" % desc, 0, result["exit status"]):
         t.log("output: %r" % result["output"][-300:])
 

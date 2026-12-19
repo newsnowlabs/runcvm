@@ -197,12 +197,14 @@ for name, opts, image_cmd, dist, modprobe in CASES:
         t.log("%s: output (%d bytes):\n%s" % (name, len(r.stdout), r.stdout))
 
 r = results["user-image"]
-t.check("image USER applies", "1000", field(r.stdout, "id"))
-t.check("image WORKDIR applies", "/tmp", field(r.stdout, "pwd"))
+output = "exit status %d\n%s" % (r.returncode, r.stdout)
+t.check("image USER applies", "1000", field(r.stdout, "id"), output)
+t.check("image WORKDIR applies", "/tmp", field(r.stdout, "pwd"), output)
 
 r = results["no-entrypoint"]
-t.check("entrypoint not found: exit status", 127, r.returncode)
-t.check("entrypoint not found: error shown", True, "unable to exec /no/such/program" in r.stdout)
+output = "exit status %d\n%s" % (r.returncode, r.stdout)
+t.check("entrypoint not found: exit status", 127, r.returncode, output)
+t.check("entrypoint not found: error shown", True, "unable to exec /no/such/program" in r.stdout, output)
 
 
 t.finish()
