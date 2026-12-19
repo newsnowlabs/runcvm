@@ -40,12 +40,13 @@ def run(label, *opts):
 def check_failure(desc, r, status, message):
     """STATUS is an exit status, or a tuple of those any of which passes."""
     if isinstance(status, tuple):
-        t.check("%s: exit status in %s" % (desc, status), True, r.returncode in status)
+        passed = t.check("%s: exit status in %s" % (desc, status), True, r.returncode in status)
     else:
-        t.check("%s: exit status" % desc, status, r.returncode)
-    if not t.check("%s: RunCVM's message" % desc, True, message in r.stdout):
+        passed = t.check("%s: exit status" % desc, status, r.returncode)
+    passed &= t.check("%s: RunCVM's message" % desc, True, message in r.stdout)
+    passed &= t.check("%s: workload did not run" % desc, False, "workload-ran" in r.stdout)
+    if not passed:
         t.log("output:\n%s" % r.stdout)
-    t.check("%s: workload did not run" % desc, False, "workload-ran" in r.stdout)
 
 
 check_failure("--network=none", run("none", "--network=none"), 241, NO_NETWORK_MESSAGE)
