@@ -54,8 +54,14 @@ def ex(*cmd):
     return t.docker("exec", name, *cmd).stdout.strip()
 
 
+def mounts():
+    """The VM's block-device mounts and the kernel's messages about disks, as a check's context."""
+    return ex("sh", "-c", "grep '^/dev/' /proc/mounts; dmesg | grep -iE 'ext4|vd[a-z]|error' | tail -n 15")
+
+
 for dst in ("/data", "/etc/apk", "/extra", "/labelled"):
-    t.check("%s is a mount point" % dst, True, t.docker("exec", name, "mountpoint", "-q", dst).returncode == 0)
+    t.check("%s is a mount point" % dst, True, t.docker("exec", name, "mountpoint", "-q", dst).returncode == 0,
+            context=mounts)
     t.check("%s is mounted as ext4" % dst, "ext4", ex("awk", "$2 == \"%s\" { print $3 }" % dst, "/proc/mounts"))
 
 # The backing file has exactly the requested size; the filesystem in it is smaller, by its own
@@ -67,7 +73,8 @@ blocks, bsize = (ex("stat", "-f", "-c", "%b %S", "/data").split() + ["0", "0"])[
 size_mb = int(blocks) * int(bsize) // (1024 * 1024)
 t.check("/data filesystem is over 40M of the 64M disk (got %dM)" % size_mb, True, 40 < size_mb <= 64)
 
-t.check("/etc/apk prepopulated from the image", True, "alpine" in ex("cat", "/etc/apk/repositories"))
+repositories = ex("cat", "/etc/apk/repositories")
+t.check("/etc/apk prepopulated from the image", True, "alpine" in repositories, context=repositories)
 t.check("/data starts empty", "", ex("ls", "-A", "/data"))
 t.check("/labelled holds the pre-existing disk's contents", "labelled", ex("cat", "/labelled/marker"))
 t.check("/disks is not visible in the VM", False, t.docker("exec", name, "test", "-e", "/disks/one").returncode == 0)

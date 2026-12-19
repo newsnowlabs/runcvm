@@ -53,8 +53,10 @@ t.log("a standard container's DNS servers: %s" % CONTAINER_DNS)
 
 
 def resolves_peer(name):
+    """Whether the VM resolves the peer's name, and nslookup's exit status and output."""
     r = t.docker("exec", name, "nslookup", peer)
-    return r.returncode == 0 and "Address" in r.stdout.split("Name:", 1)[-1]
+    return (r.returncode == 0 and "Address" in r.stdout.split("Name:", 1)[-1],
+            "exit status %d\n%s" % (r.returncode, r.stdout))
 
 
 def local_addresses(pid):
@@ -81,16 +83,19 @@ def case_running(args):
         return [("%s: Container/VM starts and 'docker exec' works" % label, True, False)]
     local = local_addresses(t.docker("inspect", "-f", "{{.State.Pid}}", name).stdout.strip())
     # RunCVM's tools may run through its loader, so dnsmasq's path is any of its arguments.
+    processes = t.host_processes(name)
     dnsmasq = any(word == "dnsmasq" or word.endswith("/dnsmasq")
-                  for _, args in t.host_processes(name) for word in args.split())
+                  for _, args in processes for word in args.split())
     return [
-        ("%s: dnsmasq runs in the container" % label, CONTAINER_DNS == ["127.0.0.11"], dnsmasq),
+        ("%s: dnsmasq runs in the container" % label, CONTAINER_DNS == ["127.0.0.11"], dnsmasq,
+         "\n".join("%s %s" % p for p in processes)),
         ("%s: 'docker exec' works" % label, True, True),
         ("%s: the container holds the bridge address %s" % (label, bridge), True,
-         local is not None and bridge in local),
+         local is not None and bridge in local,
+         "the container's local IPv4 addresses: %s" % (sorted(local) if local is not None else "(unreadable)")),
         ("%s: the VM's DNS server" % label, [address] if CONTAINER_DNS == ["127.0.0.11"] else CONTAINER_DNS,
          nameservers(t.docker("exec", name, "cat", "/etc/resolv.conf").stdout)),
-        ("%s: the VM resolves another container's name" % label, True, resolves_peer(name)),
+        ("%s: the VM resolves another container's name" % label, True, *resolves_peer(name)),
     ]
 
 
@@ -101,8 +106,9 @@ def case_rejected(args):
     r = t.docker("run", "-d", "--name", name, *t.labels(), *VM, "--network", network,
                  "--env=RUNCVM_DNS_IP=" + value, "alpine", "sleep", "600")
     return [
-        ("RUNCVM_DNS_IP=%r: creation fails" % value, True, r.returncode != 0),
-        ("RUNCVM_DNS_IP=%r: error names RUNCVM_DNS_IP" % value, True, "RUNCVM_DNS_IP" in (r.stdout or "")),
+        ("RUNCVM_DNS_IP=%r: creation fails" % value, True, r.returncode != 0, r.stdout),
+        ("RUNCVM_DNS_IP=%r: error names RUNCVM_DNS_IP" % value, True, "RUNCVM_DNS_IP" in (r.stdout or ""),
+         r.stdout),
     ]
 
 
@@ -114,8 +120,8 @@ def case_bridge_rejected(args):
                  *["--env=" + e for e in env], "alpine", "sleep", "600")
     desc = " ".join(env)
     return [
-        ("%s: creation fails" % desc, True, r.returncode != 0),
-        ("%s: error names RUNCVM_BRIDGE_IP" % desc, True, "RUNCVM_BRIDGE_IP" in (r.stdout or "")),
+        ("%s: creation fails" % desc, True, r.returncode != 0, r.stdout),
+        ("%s: error names RUNCVM_BRIDGE_IP" % desc, True, "RUNCVM_BRIDGE_IP" in (r.stdout or ""), r.stdout),
     ]
 
 
@@ -129,7 +135,7 @@ results += [case_bridge_rejected(v) for v in enumerate((["RUNCVM_BRIDGE_IP=bogus
                                                           ["RUNCVM_DNS_IP=169.254.9.9", "RUNCVM_BRIDGE_IP=169.254.9.9"]))]
 
 for checks in results:
-    for desc, expected, actual in checks:
-        t.check(desc, expected, actual)
+    for desc, expected, actual, *context in checks:
+        t.check(desc, expected, actual, *context)
 
 t.finish()

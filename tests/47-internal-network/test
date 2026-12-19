@@ -63,19 +63,20 @@ for label in ready:
     other = [v for v in vms if v != label][0]
     ok, out = ex(vm, "sh", "-c", "ip route; echo ---; ip route show table local; echo ---; ip route get 1.1.1.1 2>&1")
     main, local, off = (out.split("---\n") + ["", ""])[:3]
-    t.check("%s: no default route" % label, False, "default" in main)
-    t.check("%s: no route off the network" % label, True, "unreachable" in off.lower())
+    t.check("%s: no default route" % label, False, "default" in main, out)
+    t.check("%s: no route off the network" % label, True, "unreachable" in off.lower(), out)
     t.check("%s: RunCVM's DNS route in the 'local' table" % label, True,
-            any(line.split()[:2] == [DNS_IP, "dev"] for line in local.splitlines()))
-    t.check("%s: no DNS route in the 'main' table" % label, False, DNS_IP in main)
+            any(line.split()[:2] == [DNS_IP, "dev"] for line in local.splitlines()), out)
+    t.check("%s: no DNS route in the 'main' table" % label, False, DNS_IP in main, out)
 
+    # On a failure, ping's output tells a failed name lookup from a lost packet.
     if other in ready:
-        t.check("%s: reaches the other Container/VM by name" % label, True,
-                ex(vm, "ping", "-c", "1", "-w", "4", vms[other])[0])
+        ok, out = ex(vm, "ping", "-c", "1", "-w", "4", vms[other])
+        t.check("%s: reaches the other Container/VM by name" % label, True, ok, out)
     if peer_ready:
-        t.check("%s: reaches the plain container by name" % label, True,
-                ex(vm, "ping", "-c", "1", "-w", "4", peer)[0])
-        t.check("%s: the plain container reaches it by name" % label, True,
-                ex(peer, "ping", "-c", "1", "-w", "4", vm)[0])
+        ok, out = ex(vm, "ping", "-c", "1", "-w", "4", peer)
+        t.check("%s: reaches the plain container by name" % label, True, ok, out)
+        ok, out = ex(peer, "ping", "-c", "1", "-w", "4", vm)
+        t.check("%s: the plain container reaches it by name" % label, True, ok, out)
 
 t.finish()
