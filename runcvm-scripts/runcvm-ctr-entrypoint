@@ -162,10 +162,15 @@ ip -N -json route show | jq -r '.[] | select(.scope != "253" and .dst != "defaul
 # the kernel when the VM brings up its interface.
 ip -N -6 -json route show | jq -r '.[] | select(.protocol != "2" and .dst != "default" and .dst != "fe80::/64") | "\(.dst) \(.gateway) \(.dev)"' >/.runcvm/network/routes6
 
+# The names of the VM's tap devices, one for each interface, for the firewall rules below. The rules
+# name them exactly, not by a 'tap-*' pattern, as a container interface can itself have such a name.
+TAP_IFS=()
+
 for if in $(ip -json link show | jq -r '.[] | .ifname')
 do
 
   [ "$if" = "lo" ] && continue
+  TAP_IFS+=("\"tap-$if\"")
 
   read -r DOCKER_IF_IP DOCKER_IF_IP_NETPREFIX DOCKER_IF_MAC DOCKER_IF_MTU < \
     <(ip -json addr show "$if" | jq -r '.[0] as $l | first($l.addr_info[] | select(.family=="inet")) as $a | [$a.local, $a.prefixlen, $l.address, $l.mtu] | @tsv')
@@ -426,6 +431,14 @@ if [ "$VNC_VGA" != "none" ] && { [ "$RUNCVM_DISPLAY_MODE" = "vnc" ] || [ -n "$RU
   NAT_PREROUTING_RULES+=$'\n'"ip daddr $QEMU_BRIDGE_IF_IP tcp dport $VNC_PORT redirect comment \"VNC: hand connections to QEMU\""
 fi
 
+
+# The VM's tap devices, as an nft set
+TAP_SET="{ $(IFS=,; echo "${TAP_IFS[*]}") }"
+
+# The mark bit that the bridges' input hook sets in frames from the network, for table 'inet
+# runcvm'. The rules set and test this bit only, and keep the rest of the mark.
+ROUTED_MARK=0x00800000
+
 if ! nft -f - <<_EOF_
 table bridge runcvm {
   chain prerouting {
@@ -438,8 +451,32 @@ table bridge runcvm {
   # bridge through its output hook, not its forward hook.
   chain forward {
     type filter hook forward priority filter; policy accept;
-    oifname "tap-*" meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
+    oifname $TAP_SET meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear"
     $BRIDGE_FORWARD_RULES
+  }
+  # Mark each frame that a bridge delivers up to the container from a port other than the VM's tap
+  # device, for the rule in table 'inet runcvm' below.
+  chain input {
+    type filter hook input priority filter; policy accept;
+    iifname != $TAP_SET meta mark set meta mark or $ROUTED_MARK comment "docker exec: mark frames from the network that reach the container's IP stack"
+  }
+}
+# A frame from another host can reach the container's IP stack instead of the VM: one addressed
+# to a MAC the container holds, such as the container interface's own. Docker's gratuitous ARP
+# for the container's address, sent from that MAC as the container starts, can point another
+# host's existing neighbour entry at it. The container's stack then routes the frame's packet on
+# to the VM. That packet leaves the bridge through its output hook, so the forward hook's rule
+# above does not see it. This rule drops TCP to dropbear's port in every such packet, IPv4 and
+# IPv6, whatever its destination: the VM can hold addresses that it adds after it starts. It
+# matches only packets that the bridge's input hook marked. With br_netfilter, the IP forward hook
+# also sees frames that a bridge forwards, such as the VM's own connections to port 22222 on
+# other hosts; these do not pass the bridge's input hook, so they are not marked. Other routed
+# traffic is not affected. 'docker exec' connects from this namespace, so the forward hook does
+# not see it.
+table inet runcvm {
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    meta mark and $ROUTED_MARK == $ROUTED_MARK meta l4proto tcp th dport $SSHD_PORT drop comment "docker exec: let only this container reach the VM's dropbear, by a packet routed through the container"
   }
 }
 table ip runcvm {
@@ -460,7 +497,7 @@ table arp runcvm {
 }
 _EOF_
 then
-  echo "RunCVM: Error: could not install RunCVM's firewall rules in the container (nft's error is above); RunCVM needs nf_tables with bridge, ARP and NAT support in the host's kernel (and nft_meta_bridge, where the kernel builds it as a module)" >&2
+  echo "RunCVM: Error: could not install RunCVM's firewall rules in the container (nft's error is above); RunCVM needs nf_tables with bridge, ARP, inet and NAT support in the host's kernel (and nft_meta_bridge, where the kernel builds it as a module)" >&2
   exit $EXIT_CONFIG_ERROR
 fi
 
