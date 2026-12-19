@@ -104,6 +104,22 @@ def tcp_dns_query(name):
             % escaped)
 
 
+def output(r):
+    return "exit status %d\n%s" % (r.returncode, r.stdout or "")
+
+
+def routes(name):
+    """The VM's addresses and routes, as context for a failed check."""
+    return lambda: ex(name, "sh", "-c", "ip -4 -o addr; ip route")
+
+
+def pinged(name, *args):
+    """A result's actual value and context: whether ping showed no loss, and its output with the
+    VM's routes."""
+    out = ex(name, "ping", *args)
+    return " 0% packet loss" in out, lambda: out + "\n" + routes(name)()
+
+
 def gateway_of(net):
     """The IPv4 gateway address of the named network, which the host holds, or ""."""
     r = t.docker("network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", net)
@@ -116,7 +132,7 @@ def off_network(label, name, net):
     target = gateway_of(net)
     if not target:
         return [(desc, SKIP, "network %s has no IPv4 gateway address" % net)]
-    return [(desc, True, " 0% packet loss" in ex(name, "ping", "-c", "2", "-W", "5", target))]
+    return [(desc, True, *pinged(name, "-c", "2", "-W", "5", target))]
 
 
 def internet(label, name, *net_opts):
@@ -132,7 +148,8 @@ def internet(label, name, *net_opts):
         if not twin_up:
             results.append((desc, SKIP, "a plain container on the same network did not start"))
         elif ok(twin, *cmd):
-            results.append((desc, True, ok(name, *cmd)))
+            r = t.docker("exec", name, *cmd)
+            results.append((desc, True, r.returncode == 0, lambda r=r: output(r) + "\n" + routes(name)()))
         else:
             results.append((desc, SKIP, "a plain container on the same network has none either"))
     return results
@@ -155,11 +172,13 @@ def case_custom_network():
     return [
         ("custom network: server VM MTU", "9000", ex(server, "cat", "/sys/class/net/eth0/mtu")),
         ("custom network: client VM MTU", "9000", ex(client, "cat", "/sys/class/net/eth0/mtu")),
-        ("custom network: client reaches server by name", "hello", ex(client, "nc", "-w", "5", server, "80")),
+        ("custom network: client reaches server by name", "hello", ex(client, "nc", "-w", "5", server, "80"),
+         lambda: output(t.docker("exec", client, "nslookup", server))),
         ("custom network: server sees the client VM's address", True,
-         bool(client_ip) and ("(%s:" % client_ip) in ex(server, "cat", "/tmp/conns")),
+         bool(client_ip) and ("(%s:" % client_ip) in ex(server, "cat", "/tmp/conns"),
+         lambda: "client address %r; server's connection log:\n%s" % (client_ip, ex(server, "cat", "/tmp/conns"))),
         ("custom network: 8900-byte ping between VMs", True,
-         " 0% packet loss" in ex(client, "ping", "-c", "2", "-s", "8900", "-W", "5", server)),
+         *pinged(client, "-c", "2", "-s", "8900", "-W", "5", server)),
         ("custom network: published port reachable from the host", "hello", published),
     ] + off_network("custom network", client, "bridge") + internet("custom network", client, "--network", network)
 
@@ -169,10 +188,11 @@ def case_default_bridge():
     if not name:
         return [("default bridge: Container/VM started", True, False)]
     gateway = ex(name, "sh", "-c", "ip route | awk '/^default/ { print $3 }'")
+    reached, context = pinged(name, "-c", "2", "-W", "5", gateway) if gateway else (False, routes(name))
     return [
-        ("default bridge: VM has an IPv4 address", True, bool(ex(name, "ip", "-4", "-o", "addr", "show", "eth0"))),
-        ("default bridge: VM reaches its gateway", True,
-         bool(gateway) and " 0% packet loss" in ex(name, "ping", "-c", "2", "-W", "5", gateway)),
+        ("default bridge: VM has an IPv4 address", True, bool(ex(name, "ip", "-4", "-o", "addr", "show", "eth0")),
+         routes(name)),
+        ("default bridge: VM reaches its gateway", True, reached, context),
     ] + off_network("default bridge", name, network) + internet("default bridge", name)
 
 
@@ -231,11 +251,12 @@ def case_dns_public():
 
 CASES = [case_custom_network, case_default_bridge, case_dns_local, case_dns_public]
 
+# A result may have a fourth item: context for t.check, logged if the check fails.
 for results in t.parallel(lambda f: f(), CASES):
-    for desc, expected, actual in results:
+    for desc, expected, actual, *context in results:
         if expected is SKIP:
             t.skip_check(desc, actual)
         else:
-            t.check(desc, expected, actual)
+            t.check(desc, expected, actual, *context)
 
 t.finish()

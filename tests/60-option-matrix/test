@@ -129,7 +129,10 @@ def run(case):
                  *opts, *disk_opts, IMAGE, "sh", "-c", WORKLOAD)
     if r.returncode == 0:
         r = t.docker("start", container)
-    results = {}
+    # What explains a failed check, gathered where one will fail: the container is gone by the time
+    # the checks run.
+    results = {"context": {}}
+    context = results["context"]
     if r.returncode != 0 or not t.wait_for_exec(container, BOOT_TIMEOUT):
         results["error"] = (r.stdout or "") + t.docker("logs", container).stdout
         return results
@@ -146,9 +149,14 @@ def run(case):
     results["tty"] = t.docker("exec", "-t", container, "sh", "-c", "echo tty-ok").stdout.strip()
     # As an absolute name, so that the host's search domains (which the container inherits) play no
     # part in the lookup.
-    results["dns"] = t.docker("exec", container, "nslookup", container + ".").returncode
-    results["interfaces"] = len([line for line in t.docker("exec", container, "ip", "-o", "link", "show", "up")
-                                 .stdout.splitlines() if ": lo:" not in line])
+    r = t.docker("exec", container, "nslookup", container + ".")
+    results["dns"] = r.returncode
+    if r.returncode != 0:
+        context["dns"] = "exit status %d\n%s\n--- /etc/resolv.conf, routes:\n%s" % (
+            r.returncode, r.stdout, t.docker("exec", container, "sh", "-c", "cat /etc/resolv.conf; ip route").stdout)
+    r = t.docker("exec", container, "ip", "-o", "link", "show", "up")
+    results["interfaces"] = len([line for line in r.stdout.splitlines() if ": lo:" not in line])
+    context["interfaces"] = "exit status %d\n%s" % (r.returncode, r.stdout)
     # IPv6 in the VM's kernel: /proc/sys/net/ipv6 exists unless the kernel booted with ipv6.disable=1.
     r = t.docker("exec", container, "test", "-d", "/proc/sys/net/ipv6")
     results["ipv6"] = r.returncode == 0 if r.returncode in (0, 1) else None
@@ -161,6 +169,9 @@ def run(case):
         # By name anywhere in the line, as RunCVM runs each binary through its own loader.
         results["effect"] = r.returncode == 0 and any(
             process in line and all(text in line for text in texts) for line in r.stdout.splitlines()[1:])
+        if not results["effect"]:
+            context["effect"] = "'docker top' exit status %d; its %s lines:\n%s" % (
+                r.returncode, process, "\n".join(line for line in r.stdout.splitlines() if process in line))
     started = time.time()
     results["stop_status"] = t.docker("stop", "-t", str(STOP_TIMEOUT), container).returncode
     results["stop_seconds"] = time.time() - started
@@ -182,13 +193,14 @@ for (name, opts, disk, _), results in zip(RUNS, t.parallel(run, RUNS, remove=Tru
         t.check("%s: disk reads back what was written" % name, "written", results["disk"])
     t.check("%s: file chowned in the VM's root filesystem" % name, "12:34", results["rootfs"])
     t.check("%s: 'docker exec -t' works" % name, "tty-ok", results["tty"])
-    t.check("%s: own name resolves through DNS" % name, 0, results["dns"])
-    t.check("%s: network interface up" % name, 1, results["interfaces"])
+    t.check("%s: own name resolves through DNS" % name, 0, results["dns"], context=results["context"].get("dns"))
+    t.check("%s: network interface up" % name, 1, results["interfaces"],
+            context=results["context"]["interfaces"])
     t.check("%s: container's init seccomp-filtered" % name, "2", results["init"].get("Seccomp"))
     t.check("%s: bundle has RunCVM's minimal profile" % name, True, results["minimal_profile"])
     t.check("%s: container's init holds RunCVM's own capabilities" % name, MINIMAL_CAPS,
             results["init"].get("CapEff"))
-    t.check("%s: option takes effect" % name, True, results["effect"])
+    t.check("%s: option takes effect" % name, True, results["effect"], context=results["context"].get("effect"))
     t.check("%s: IPv6 in the VM's kernel only with RUNCVM_IPV6=1" % name, name == "ipv6", results["ipv6"])
     t.check("%s: docker stop succeeds" % name, 0, results["stop_status"])
     t.check("%s: stops when asked to, with the workload's exit status" % name, "false %d" % EXIT_STATUS,

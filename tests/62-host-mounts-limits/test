@@ -76,7 +76,8 @@ for (init, (name, opts)), results in zip(RUNS, t.parallel(run, RUNS, remove=True
     mounts = results["mounts"]
     for point, wanted in (("/.runcvm/guest", {"ro", "nosuid", "nodev"}), ("/vm", {"nosuid", "nodev"})):
         t.check("%s: %s mounted %s on the host" % (desc, point, ",".join(sorted(wanted))), sorted(wanted),
-                sorted(wanted & mounts.get(point, set())))
+                sorted(wanted & mounts.get(point, set())),
+                "%s: %s" % (point, ",".join(sorted(mounts[point])) if point in mounts else "not in its mountinfo"))
     t.check("%s: container's init dumps no core" % desc, ["0", "0"], results["init_core"])
     t.check("%s: QEMU dumps no core" % desc, ["0", "0"], results["qemu_core"])
     rc, out = results["passwd"]

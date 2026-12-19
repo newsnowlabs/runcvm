@@ -79,6 +79,11 @@ def ex(name, *cmd, user=None):
     return t.docker("exec", *(["--user", user] if user else []), name, *cmd)
 
 
+def virtiofsd_lines(top):
+    """The lines of 'docker top' output that show virtiofsd, as a check's context."""
+    return "\n".join(line for line in top.splitlines() if "virtiofsd" in line) or top
+
+
 def case_volume_and_binds():
     volume = t.unique("mounts")
     t.volume_create(volume)
@@ -97,14 +102,17 @@ def case_volume_and_binds():
         if not name:
             return [("mounts: Container/VM started", True, False)]
         ex(name, "sh", "-c", "echo vm-data >/vol/f")
-        ex(name, "sh", "-c", "echo vm-data >/bind/from-vm", user="1000:1000")
+        written = ex(name, "sh", "-c", "echo vm-data >/bind/from-vm", user="1000:1000")
+        touched = ex(name, "touch", "/ro/x")
         st = os.stat(os.path.join(host, "from-vm")) if os.path.exists(os.path.join(host, "from-vm")) else None
         return [
             ("named volume: written in the VM, read on the host", "vm-data\n", t.volume_read(volume, "f")),
             ("bind mount: host file readable in the VM", "host-data", ex(name, "cat", "/bind/from-host").stdout.strip()),
             ("bind mount: file written by uid 1000 in the VM is owned by 1000:1000 on the host",
-             (1000, 1000), (st.st_uid, st.st_gid) if st else None),
-            ("read-only bind mount: write refused", False, ex(name, "touch", "/ro/x").returncode == 0),
+             (1000, 1000), (st.st_uid, st.st_gid) if st else None,
+             "exit status %d\n%s" % (written.returncode, written.stdout)),
+            ("read-only bind mount: write refused", False, touched.returncode == 0,
+             "exit status %d\n%s" % (touched.returncode, touched.stdout)),
             ("single-file bind mount", "single", ex(name, "cat", "/single-file").stdout.strip()),
             ("--tmpfs /tmp1: tmpfs in the VM", "tmpfs", ex(name, "stat", "-f", "-c", "%T", "/tmp1").stdout.strip()),
             ("--tmpfs /tmp2:size=8m: tmpfs in the VM", "tmpfs", ex(name, "stat", "-f", "-c", "%T", "/tmp2").stdout.strip()),
@@ -150,7 +158,7 @@ def case_writeback():
     stopped = t.docker("stop", name).returncode == 0
     return [
         ("writeback: virtiofsd runs with --writeback", True,
-         any("virtiofsd" in line and "--writeback" in line for line in top.splitlines())),
+         any("virtiofsd" in line and "--writeback" in line for line in top.splitlines()), virtiofsd_lines(top)),
         ("writeback: file written and closed in the VM is on the host", "closed\n", closed),
         ("writeback: appends extend the file", "a\nb\n", appended),
         ("writeback: 'docker stop' succeeded", True, stopped),
@@ -192,10 +200,11 @@ def case_submount_cache():
         t.docker("exec", name, "sleep", "3")
         return [
             ("submount cache: virtiofsd runs with --submount-cache=auto", True,
-             any("virtiofsd" in line and "--submount-cache=auto" in line for line in top.splitlines())),
+             any("virtiofsd" in line and "--submount-cache=auto" in line for line in top.splitlines()),
+             virtiofsd_lines(top)),
             ("submount cache: files read in the VM before", "host-old\nvol-old\nroot-old\n", before),
-            ("submount cache: volume file rewritten from another container", 0, vol_new.returncode),
-            ("submount cache: root file replaced with 'docker cp'", 0, cp.returncode),
+            ("submount cache: volume file rewritten from another container", 0, vol_new.returncode, vol_new.stdout),
+            ("submount cache: root file replaced with 'docker cp'", 0, cp.returncode, cp.stdout),
             ("submount cache (auto): bind-mounted file rewritten on the host is read afresh",
              "host-new", ex(name, "cat", "/bind/f").stdout.strip()),
             ("submount cache (auto): volume file rewritten from another container is read afresh",
@@ -228,7 +237,8 @@ def case_cache_paths():
     t.docker("exec", name, "sleep", "3")
     return [
         ("cache paths: virtiofsd runs with --cache-path=/data=auto", True,
-         any("virtiofsd" in line and "--cache-path=/data=auto" in line for line in top.splitlines())),
+         any("virtiofsd" in line and "--cache-path=/data=auto" in line for line in top.splitlines()),
+         virtiofsd_lines(top)),
         ("cache paths: files read in the VM before", "old\nold\n", before),
         ("cache paths: both volumes' files rewritten from another container", [0, 0], rewritten),
         ("cache paths (/data=auto): volume file at /data/a rewritten from outside is read afresh",
@@ -258,7 +268,7 @@ def case_writeback_submount_none():
     return [
         ("writeback, submounts none: virtiofsd runs with --writeback and --submount-cache=never", True,
          any("virtiofsd" in line and "--writeback" in line and "--submount-cache=never" in line
-             for line in top.splitlines())),
+             for line in top.splitlines()), virtiofsd_lines(top)),
         ("writeback, submounts none: append from another container", 0, outside),
         ("writeback, submounts none: appends from the VM and from outside are all kept", "a\nb\nc\n",
          t.volume_read(volume, "appended")),
@@ -286,11 +296,12 @@ def case_negative_timeout():
     # Wait past the 1-second negative timeout before looking again: a fixed wait, as polling would
     # look up the name, and renew the negative entry, in the meantime.
     t.docker("exec", name, "sleep", "3")
+    args, args_off = virtiofsd_args(name), virtiofsd_args(off)
     return [
         ("negative timeout: virtiofsd runs with --negative-timeout=1 by default", True,
-         any("--negative-timeout=1" in line for line in virtiofsd_args(name))),
+         any("--negative-timeout=1" in line for line in args), "\n".join(args)),
         ("negative timeout: virtiofsd runs without it with RUNCVM_VIRTIOFSD_NEGATIVE_TIMEOUT=0", False,
-         any("--negative-timeout" in line for line in virtiofsd_args(off))),
+         any("--negative-timeout" in line for line in args_off), "\n".join(args_off)),
         ("negative timeout: a file not found, then created in the VM, is found at once",
          ["absent", "present"], inside),
         ("negative timeout: a file not found in the VM", "absent", looked),
@@ -314,9 +325,9 @@ def case_queue_poll():
                   "cat f* | wc -l && rm f[0-9]* && echo kept >last && ls | wc -l")
         return [
             ("queue poll %s: virtiofsd runs with --queue-poll=%s" % (mode, mode), True,
-             any("--queue-poll=" + mode in line for line in args)),
+             any("--queue-poll=" + mode in line for line in args), "\n".join(args)),
             ("queue poll %s: 500 files created, read and deleted in the VM" % mode, ["500", "1"],
-             work.stdout.split()),
+             work.stdout.split(), "exit status %d\n%s" % (work.returncode, work.stdout)),
             ("queue poll %s: the volume holds what the VM wrote" % mode, "kept\n",
              t.volume_read(volume, "last")),
         ]
@@ -362,7 +373,8 @@ for results in t.parallel(lambda f: f(), [case_volume_and_binds, case_shared_vol
                                           case_negative_timeout, case_negative_timeout_per_mount,
                                           case_writeback_submount_none, case_queue_poll],
                           remove=True):
-    for desc, expected, actual in results:
-        t.check(desc, expected, actual)
+    # A result may hold a fourth item: the context logged if its check fails.
+    for desc, expected, actual, *context in results:
+        t.check(desc, expected, actual, *context)
 
 t.finish()
