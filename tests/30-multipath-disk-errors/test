@@ -92,21 +92,23 @@ for (name, first, second, status, expected), (r1, r2) in zip(CHANGED, t.parallel
     if not t.check("%s: first Container/VM exit status" % name, 0, r1.returncode):
         t.log("output:\n%s" % r1.stdout)
         continue
-    t.check("%s: second Container/VM exit status" % name, status, r2.returncode)
+    passed = t.check("%s: second Container/VM exit status" % name, status, r2.returncode)
     if status == 0:
-        t.check("%s: remaining destinations mounted" % name, expected, r2.stdout.strip())
-    elif not t.check("%s: error message" % name, True, expected in r2.stdout):
+        passed &= t.check("%s: remaining destinations mounted" % name, expected, r2.stdout.strip())
+    else:
+        passed &= t.check("%s: error message" % name, True, expected in r2.stdout)
+    if not passed:
         t.log("output:\n%s" % r2.stdout)
 
 first, corrupt, second = run_unmountable()
-if t.check("unmountable: first Container/VM exit status", 0, first.returncode) and \
-        t.check("unmountable: disk corrupted", 0, corrupt.returncode):
-    t.check("unmountable: second Container/VM exit status", 241, second.returncode)
+if t.check("unmountable: first Container/VM exit status", 0, first.returncode, first.stdout) and \
+        t.check("unmountable: disk corrupted", 0, corrupt.returncode, corrupt.stdout):
+    status_ok = t.check("unmountable: second Container/VM exit status", 241, second.returncode)
     reported = t.check("unmountable: error names what was left unmounted", True,
                        "RunCVM: Error: mounting the filesystems in /.runcvm/fstab failed, leaving unmounted: "
                        "/.runcvm/disks/0 /srv/a" in second.stdout)
     if not t.check("unmountable: error claims no missing directory", False,
-                   "has no directory" in second.stdout) or not reported:
+                   "has no directory" in second.stdout) or not reported or not status_ok:
         t.log("output:\n%s" % second.stdout)
 
 t.finish()

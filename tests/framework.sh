@@ -42,13 +42,32 @@ _cleanup() {
 }
 
 cleanup() {
+  local code=$?
+
   # Allow this to complete, even if we encounter errors
   set +e
+
+  # At exit, if the test failed (but was not skipped), log its containers' state and logs before
+  # removing them.
+  if [ "$code" -ne 0 ] && [ "$code" -ne 77 ]; then
+    failure_excerpts
+  fi
 
   _cleanup
   
   # Restore setting to fail on error
   set -e
+}
+
+# failure_excerpts
+# Log the state and the last 20 lines of the logs of each container that nodes() names, if it exists.
+failure_excerpts() {
+  local n state
+  for n in $(nodes); do
+    state=$(command docker inspect -f '{{.State.Status}}, exit status {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}{{if .State.Error}}, error: {{.State.Error}}{{end}}' "$n" 2>/dev/null) || continue
+    log "The test failed: $n ($state): its logs (last 20 lines):"
+    command docker logs --tail 20 "$n" 2>&1 | cut -c1-300 | sed 's/^/>   | /'
+  done
 }
 
 quit() {
@@ -251,13 +270,16 @@ expect_exit() {
 }
 
 # wait_for DESCRIPTION TIMEOUT_SECS COMMAND [ARGS...]
-# Poll COMMAND once a second until it succeeds, or fail after TIMEOUT_SECS.
+# Poll COMMAND once a second until it succeeds, or fail after TIMEOUT_SECS, logging the end of the
+# last attempt's output.
 wait_for() {
-  local desc="$1" timeout="$2" deadline; shift 2
+  local desc="$1" timeout="$2" deadline out; shift 2
   deadline=$(( $(date +%s) + timeout ))
-  while ! "$@" >/dev/null 2>&1; do
+  while ! out=$("$@" 2>&1); do
     if [ "$(date +%s)" -ge "$deadline" ]; then
       log "Timed out after ${timeout}s waiting for: $desc"
+      log "The last attempt ($*) (last 10 lines):"
+      printf '%s\n' "$out" | tail -n 10 | cut -c1-300 | sed 's/^/>   | /'
       return 1
     fi
     sleep 1

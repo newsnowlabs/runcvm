@@ -81,27 +81,32 @@ def run(init):
         """The filesystem type of the topmost mount at path, as /proc/mounts lists it last."""
         return out("awk", "$2 == \"%s\" { fs = $3 } END { print fs }" % path, "/proc/mounts")
 
+    def mounts(path):
+        """On a failure, the mounts at and below path, as /proc/mounts lists them."""
+        return lambda: ex("grep", "-F", " %s" % path, "/proc/mounts").stdout
+
     for boot in ("first start", "second start"):
         t.docker("start", name, check=True)
         if not t.wait_for_exec(name, BOOT_TIMEOUT):
             t.check("%s, %s: Container/VM started" % (mode, boot), True, False)
             return
 
-        t.check("%s, %s: /home is on its disk" % (mode, boot), "ext4", fstype("/home"))
-        t.check("%s, %s: /var/lib/app is on its disk" % (mode, boot), "ext4", fstype("/var/lib/app"))
+        t.check("%s, %s: /home is on its disk" % (mode, boot), "ext4", fstype("/home"), mounts("/home"))
+        t.check("%s, %s: /var/lib/app is on its disk" % (mode, boot), "ext4", fstype("/var/lib/app"), mounts("/var/lib/app"))
 
         t.check("%s, %s: volume below /home is visible" % (mode, boot), "shared",
                 out("cat", "/home/user/shared/marker"))
         t.check("%s, %s: volume nested in it is visible" % (mode, boot), "nested",
                 out("cat", "/home/user/shared/nested/marker"))
-        t.check("%s, %s: tmpfs below /home is a tmpfs" % (mode, boot), "tmpfs", fstype("/home/user/tmp"))
+        t.check("%s, %s: tmpfs below /home is a tmpfs" % (mode, boot), "tmpfs", fstype("/home/user/tmp"),
+                mounts("/home/user/tmp"))
         t.check("%s, %s: volume below a layout 'root' disk is visible" % (mode, boot), "data",
                 out("cat", "/var/lib/app/data/marker"))
         t.check("%s, %s: directory bind-mounted below /srv is visible" % (mode, boot), True,
-                "runcvm-runtime" in out("ls", "/srv/runcvm-scripts").split())
+                "runcvm-runtime" in out("ls", "/srv/runcvm-scripts").split(), mounts("/srv"))
         t.check("%s, %s: file bind-mounted below /home is visible" % (mode, boot), LICENSE,
                 out("head", "-n", "1", "/home/user/LICENSE"))
-        t.check("%s, %s: /var/cache/app is on its disk" % (mode, boot), "xfs", fstype("/var/cache/app"))
+        t.check("%s, %s: /var/cache/app is on its disk" % (mode, boot), "xfs", fstype("/var/cache/app"), mounts("/var/cache/app"))
         t.check("%s, %s: volume below an xfs disk is visible" % (mode, boot), "cache",
                 out("cat", "/var/cache/app/vol/marker"))
 

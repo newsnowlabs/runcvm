@@ -101,8 +101,9 @@ def run(case):
 
     t.wait_for("%s's workload listening on port 8080" % name, LISTEN_TIMEOUT, workload_answers)
     results["workload-port"] = reply["text"]
-    results["dropbear-port"] = t.docker("exec", peer, "nc", "-z", "-w", "5", address,
-                                        str(SSHD_PORT)).returncode
+    results["address"] = address
+    r = t.docker("exec", peer, "nc", "-z", "-w", "5", address, str(SSHD_PORT))
+    results["dropbear-port"], results["dropbear-output"] = r.returncode, r.stdout
     results["probe"] = probe_works(name, address)
     results["exec"] = t.docker("exec", name, "echo", "exec-ok").stdout.strip()
     r = t.docker("exec", name, "ip", "addr", "add", "%s/%s" % (address2, prefix), "dev", "eth0")
@@ -149,10 +150,13 @@ for case, results in zip(CASES, t.parallel(run, CASES, remove=True)):
         t.check("%s: Container/VM started" % mode, True, False)
         t.log(results["error"])
         continue
-    t.check("%s: peer reaches the workload's port 8080" % mode, "open", results["workload-port"])
+    t.check("%s: peer reaches the workload's port 8080" % mode, "open", results["workload-port"],
+            "the VM's address: %r" % results["address"])
     t.check("%s: the peer's probe connects to the workload's port 8080" % mode, True, results["probe"])
     t.check("%s: peer cannot connect to dropbear's port %d (nc exit status non-zero)" % (mode, SSHD_PORT),
-            True, results["dropbear-port"] != 0)
+            True, results["dropbear-port"] != 0,
+            "nc -z %s %d: exit status %d\n%s" % (results["address"], SSHD_PORT, results["dropbear-port"],
+                                                 results["dropbear-output"]))
     t.check("%s: docker exec works" % mode, "exec-ok", results["exec"])
     t.check("%s: the VM adds a second address" % mode, True, results["address2"])
     if case[2]:

@@ -43,9 +43,9 @@ def run_systemd(kernel):
     r = t.docker("run", "-d", "--name", container, *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
                  "--env=RUNCVM_KERNEL=%s" % kernel, SYSTEMD_IMAGE)
     if r.returncode != 0:
-        return False, r.stdout, None, None
+        return False, r.stdout, None, None, ""
     if not t.wait_for_exec(container, TIMEOUT):
-        return False, t.docker("logs", container).stdout, None, None
+        return False, t.docker("logs", container).stdout, None, None, ""
     # 'systemctl is-system-running --wait' fails at once, rather than waiting, while systemd's
     # bus is not yet up, so poll it
     state = {}
@@ -54,9 +54,15 @@ def run_systemd(kernel):
         state["value"] = t.docker("exec", container, "systemctl", "is-system-running").stdout.strip()
         return state["value"] in ("running", "degraded")
 
-    t.wait_for("systemd running in %s" % container, TIMEOUT, settled, interval=2)
+    diag = ""
+    if not t.wait_for("systemd running in %s" % container, TIMEOUT, settled, interval=2):
+        diag += t.docker("exec", container, "systemctl", "--failed", "--no-pager").stdout
     agent = t.docker("exec", container, "sh", "-c", "grep -qx qemu-ga /proc/[0-9]*/comm")
-    return True, "", state["value"], agent.returncode == 0
+    if agent.returncode != 0:
+        diag += "grep for qemu-ga: exit status %d\n%s" % (agent.returncode, agent.stdout)
+        diag += t.docker("exec", container, "sh", "-c",
+                         'for p in /proc/[0-9]*; do echo "${p#/proc/} $(cat $p/comm)"; done').stdout
+    return True, "", state["value"], agent.returncode == 0, diag
 
 
 def run_tty(case):
@@ -72,13 +78,13 @@ TTY_CASES = [(kernel, init) for kernel in KERNELS for init in (False, True)]
 systemd_results = t.parallel(run_systemd, KERNELS, remove=True)
 tty_results = t.parallel(run_tty, TTY_CASES)
 
-for kernel, (booted, output, state, agent) in zip(KERNELS, systemd_results):
+for kernel, (booted, output, state, agent, diag) in zip(KERNELS, systemd_results):
     if not t.check("%s kernel, systemd: 'docker exec' works" % kernel, True, booted):
         t.log("output:\n%s" % output)
         continue
     t.log("%s kernel, systemd: state %r" % (kernel, state))
-    t.check("%s kernel, systemd: running or degraded" % kernel, True, state in ("running", "degraded"))
-    t.check("%s kernel, systemd: QEMU guest agent running" % kernel, True, agent)
+    t.check("%s kernel, systemd: running or degraded" % kernel, True, state in ("running", "degraded"), diag)
+    t.check("%s kernel, systemd: QEMU guest agent running" % kernel, True, agent, diag)
 
 for (kernel, init), (ctty, stdin, output) in zip(TTY_CASES, tty_results):
     desc = "%s kernel, -t, %s" % (kernel, "--init" if init else "no --init")
@@ -86,6 +92,6 @@ for (kernel, init), (ctty, stdin, output) in zip(TTY_CASES, tty_results):
         t.check("%s: probe ran" % desc, True, False)
         t.log("output:\n%s" % output)
         continue
-    t.check("%s: controlling terminal is the console (standard input)" % desc, stdin, ctty)
+    t.check("%s: controlling terminal is the console (standard input)" % desc, stdin, ctty, output)
 
 t.finish()
