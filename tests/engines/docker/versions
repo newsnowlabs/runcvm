@@ -1,0 +1,30 @@
+# The Docker Engine versions that the integration tests run with, and the versions of the other
+# packages that install installs with them (see install). One component per line: its name, its
+# version, and for docker its set:
+#
+#   pr     the Docker that CI runs every test job under, and that the arm64 jobs use: the newest
+#          release, from Docker's apt repository
+#   older  the newest release of each earlier major version that RunCVM supports (Docker
+#          Engine 26 and later), from Docker's apt repository
+#   distro Docker as a Linux distribution packages it: 'ubuntu', Ubuntu's own docker.io
+#          package, as Ubuntu LTS users install it
+#
+# containerd, buildx and compose give the versions of Docker's containerd.io,
+# docker-buildx-plugin and docker-compose-plugin packages, which install installs with every
+# Docker in the pr and older sets. The distro set uses the distribution's own packages.
+#
+# A version is the upstream version (e.g. 28.5.2), which install finds in Docker's apt repository
+# for the host's Ubuntu release, at the newest package revision. To move to a newer release,
+# change its line here: CI then tests it from the next run. 'apt-cache madison docker-ce
+# containerd.io docker-buildx-plugin docker-compose-plugin', with Docker's repository configured,
+# lists the versions.
+#
+# component  version  set
+docker       29.10.1  pr
+docker       28.5.2   older
+docker       27.5.1   older
+docker       26.1.4   older
+docker       ubuntu   distro
+containerd   2.4.3
+buildx       0.39.1
+compose      5.8.1
