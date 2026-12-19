@@ -64,19 +64,20 @@ except (OSError, TypeError):
     rejects_host = False
 
 if rejects_host:
-    # The engine's own interfaces, which other Container/VMs and tests running at the same time on
-    # this host add and remove: each container's veth end, and each network's bridge (Docker's br-
-    # and the network id's first 12 hex digits; Podman's podman<n>). RunCVM's would be named after
-    # the host's interfaces (br-<interface>, tap-<interface>), so leaving out the engine's still
-    # shows any change RunCVM makes to the host's own.
-    ENGINE_INTERFACE = re.compile(r"^(veth.*|br-[0-9a-f]{12}|podman[0-9]+)$")
+    # The interfaces that other Container/VMs and tests running at the same time on this host add
+    # and remove: the engine's (each container's veth end, and each network's bridge: Docker's br-
+    # and the network id's first 12 hex digits; Podman's podman<n>), and the tests' own (each
+    # starts with rcvt, e.g. 58-macvlan-bridge's). RunCVM's would be named after the host's
+    # interfaces (br-<interface>, tap-<interface>), so leaving these out still shows any change
+    # RunCVM makes to the host's own.
+    OTHER_INTERFACE = re.compile(r"^(veth.*|br-[0-9a-f]{12}|podman[0-9]+|rcvt.*)$")
 
     def host_network():
         """The host's network interfaces and IPv4 routes, each as a set of lines, leaving out
-        the engine's own interfaces and their routes."""
+        those of other Container/VMs and tests, and their routes."""
         with open("/proc/net/route") as f:
-            routes = set(line.strip() for line in f if not ENGINE_INTERFACE.match(line.split("\t", 1)[0]))
-        return set(i for i in os.listdir("/sys/class/net") if not ENGINE_INTERFACE.match(i)), routes
+            routes = set(line.strip() for line in f if not OTHER_INTERFACE.match(line.split("\t", 1)[0]))
+        return set(i for i in os.listdir("/sys/class/net") if not OTHER_INTERFACE.match(i)), routes
 
     before = host_network()
     check_failure("--network=host", run("host", "--network=host"), t.RUNTIME_ERROR, HOST_MESSAGE)
