@@ -4,7 +4,7 @@
 #
 # Usage:
 #   install <version>          Docker <version> (e.g. 28.5.2) from Docker's apt repository
-#   install ubuntu             Ubuntu's docker.io package
+#   install ubuntu             Ubuntu's docker.io package, with its buildx and compose
 #   install --pr               the version in the pr set of the versions file
 #   install --list [--set S]   print the versions in the versions file (in set S), one per line
 #
@@ -21,6 +21,14 @@ VERSIONS="$DIR/versions"
 # and 28.5.2, 5:28.5.2-1~ubuntu.24.04~noble.
 package() {
   apt-cache madison "$1" | awk -v v="$2" '{ p = $3; sub(/^[0-9]+:/, "", p); split(p, a, "-"); if (a[1] == v) { print $3; exit } }'
+}
+
+# Removes those of the packages given that are installed. apt-get remove removes nothing if it does
+# not know one of the names.
+remove() {
+  local installed
+  mapfile -t installed < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$@" 2>/dev/null | awk '$1 == "ii" { print $2 }')
+  [ "${#installed[@]}" = 0 ] || apt-get remove -y -qq "${installed[@]}" >/dev/null
 }
 
 # Prints the versions in the versions file, in set $1 if given.
@@ -49,16 +57,16 @@ export DEBIAN_FRONTEND=noninteractive
 # Docker and Moby packages that another Docker install may have left (e.g. a runner image's).
 # Not containerd or runc, on which other packages (e.g. Podman) can depend: apt replaces them only
 # where the packages installed below conflict with them.
-apt-get remove -y docker.io docker-ce docker-ce-cli \
-  moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc >/dev/null 2>&1 || true
+remove docker.io docker-buildx docker-compose-v2 docker-ce docker-ce-cli \
+  moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc
 
 apt-get update -qq
 if [ "$version" = ubuntu ]; then
   # Docker's packages that Ubuntu's replace: containerd.io conflicts with Ubuntu's containerd, which
-  # docker.io needs, and apt does not remove it by itself; docker-buildx-plugin has the same
-  # plugin file as docker-buildx.
-  apt-get remove -y containerd.io docker-buildx-plugin >/dev/null 2>&1 || true
-  apt-get install -y -qq docker.io docker-buildx
+  # docker.io needs, and apt does not remove it by itself; docker-buildx-plugin and
+  # docker-compose-plugin have the same plugin files as docker-buildx and docker-compose-v2.
+  remove containerd.io docker-buildx-plugin docker-compose-plugin
+  apt-get install -y -qq docker.io docker-buildx docker-compose-v2
 else
   apt-get install -y -qq ca-certificates curl
   install -m 0755 -d /etc/apt/keyrings

@@ -15,7 +15,7 @@
 # package revision. To move to a newer release, change its line here: CI then tests it from the
 # next run. 'apt-cache madison docker-ce containerd.io', with Docker's repository configured,
 # lists the versions. The distro set has no containerd version: it uses the distribution's
-# containerd and buildx. A plugin line gives the plugin's name, the set, and its version
+# containerd, buildx and compose. A plugin line gives the plugin's name, the set, and its version
 # ('apt-cache madison docker-buildx-plugin docker-compose-plugin').
 #
 # version  set     containerd
