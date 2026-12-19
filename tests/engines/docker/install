@@ -48,6 +48,10 @@ apt-get remove -y docker.io docker-ce docker-ce-cli \
 
 apt-get update -qq
 if [ "$version" = ubuntu ]; then
+  # Docker's packages that Ubuntu's replace: containerd.io conflicts with Ubuntu's containerd, which
+  # docker.io needs, and apt does not remove it by itself; docker-buildx-plugin has the same
+  # plugin file as docker-buildx.
+  apt-get remove -y containerd.io docker-buildx-plugin >/dev/null 2>&1 || true
   apt-get install -y -qq docker.io docker-buildx
 else
   apt-get install -y -qq ca-certificates curl
