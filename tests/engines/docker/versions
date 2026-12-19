@@ -1,5 +1,6 @@
-# Docker Engine versions that the integration tests run with (see install). Each line gives a
-# version, its set, and the version of Docker's containerd.io package installed with it:
+# The Docker Engine versions that the integration tests run with, and the versions of the other
+# packages that install installs with them (see install). One component per line: its name, its
+# version, and for docker its set:
 #
 #   pr     the Docker that CI runs every test job under, and that the arm64 jobs use: the newest
 #          release, from Docker's apt repository
@@ -7,22 +8,23 @@
 #          Engine 26 and later), from Docker's apt repository
 #   distro Docker as a Linux distribution packages it: 'ubuntu', Ubuntu's own docker.io
 #          package, as Ubuntu LTS users install it
-#   plugin not a Docker: the version of each Docker CLI plugin (buildx, compose) that install
-#          installs from Docker's apt repository with every Docker in the other sets
 #
-# A version is Docker's version (e.g. 28.5.2), and a containerd version containerd's (e.g. 2.4.3),
-# which install finds in Docker's apt repository for the host's Ubuntu release, at the newest
-# package revision. To move to a newer release, change its line here: CI then tests it from the
-# next run. 'apt-cache madison docker-ce containerd.io', with Docker's repository configured,
-# lists the versions. The distro set has no containerd version: it uses the distribution's
-# containerd, buildx and compose. A plugin line gives the plugin's name, the set, and its version
-# ('apt-cache madison docker-buildx-plugin docker-compose-plugin').
+# containerd, buildx and compose give the versions of Docker's containerd.io,
+# docker-buildx-plugin and docker-compose-plugin packages, which install installs with every
+# Docker in the pr and older sets. The distro set uses the distribution's own packages.
 #
-# version  set     containerd
-29.10.1    pr      2.4.3
-28.5.2     older   2.4.3
-27.5.1     older   2.4.3
-26.1.4     older   2.4.3
-ubuntu     distro  -
-buildx     plugin  0.39.1
-compose    plugin  5.8.1
+# A version is the upstream version (e.g. 28.5.2), which install finds in Docker's apt repository
+# for the host's Ubuntu release, at the newest package revision. To move to a newer release,
+# change its line here: CI then tests it from the next run. 'apt-cache madison docker-ce
+# containerd.io docker-buildx-plugin docker-compose-plugin', with Docker's repository configured,
+# lists the versions.
+#
+# component  version  set
+docker       29.10.1  pr
+docker       28.5.2   older
+docker       27.5.1   older
+docker       26.1.4   older
+docker       ubuntu   distro
+containerd   2.4.3
+buildx       0.39.1
+compose      5.8.1

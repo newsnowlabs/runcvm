@@ -5,12 +5,12 @@
 # Usage:
 #   install <version>          Docker <version> (e.g. 28.5.2) from Docker's apt repository
 #   install ubuntu             Ubuntu's docker.io package, with its buildx and compose
-#   install --pr               the version in the pr set of the versions file
-#   install --list [--set S]   print the versions in the versions file (in set S), one per line
+#   install --pr               the Docker in the pr set of the versions file
+#   install --list [--set S]   print the Docker versions in the versions file (in set S), one per
+#                              line
 #
-# docker-ce and docker-ce-cli are installed at the version given, containerd.io at the version
-# that the versions file gives with it, and Docker's buildx and compose plugins at the versions in
-# the file's plugin set.
+# docker-ce and docker-ce-cli are installed at the version given, and containerd.io and Docker's
+# buildx and compose plugins at the versions file's containerd, buildx and compose versions.
 
 set -eo pipefail
 
@@ -31,9 +31,14 @@ remove() {
   [ "${#installed[@]}" = 0 ] || apt-get remove -y -qq "${installed[@]}" >/dev/null
 }
 
-# Prints the versions in the versions file, in set $1 if given.
+# Prints the Docker versions in the versions file, in set $1 if given.
 list() {
-  awk -v set="$1" '!/^#/ && NF >= 2 && (set == "" ? $2 != "plugin" : $2 == set) { print $1 }' "$VERSIONS"
+  awk -v set="$1" '!/^#/ && $1 == "docker" && (set == "" || $3 == set) { print $2 }' "$VERSIONS"
+}
+
+# Prints the versions file's version of component $1 (containerd, buildx or compose).
+component() {
+  awk -v c="$1" '!/^#/ && $1 == c { print $2; exit }' "$VERSIONS"
 }
 
 case "$1" in
@@ -77,22 +82,15 @@ else
   apt-get update -qq
   pkg=$(package docker-ce "$version")
   [ -n "$pkg" ] || { echo "install: Docker $version is not in Docker's repository for Ubuntu $VERSION_CODENAME" >&2; exit 1; }
-  containerd=$(awk -v v="$version" '!/^#/ && $1 == v { print $3; exit }' "$VERSIONS")
-  case "$containerd" in
-    ''|-) echo "install: the versions file gives no containerd version for Docker $version" >&2; exit 1 ;;
-  esac
-  containerd_pkg=$(package containerd.io "$containerd")
-  [ -n "$containerd_pkg" ] || { echo "install: containerd.io $containerd is not in Docker's repository for Ubuntu $VERSION_CODENAME" >&2; exit 1; }
-  plugins=()
-  for plugin in buildx compose; do
-    v=$(awk -v p="$plugin" '!/^#/ && $1 == p && $2 == "plugin" { print $3; exit }' "$VERSIONS")
-    [ -n "$v" ] || { echo "install: the versions file gives no $plugin version" >&2; exit 1; }
-    p=$(package "docker-$plugin-plugin" "$v")
-    [ -n "$p" ] || { echo "install: docker-$plugin-plugin $v is not in Docker's repository for Ubuntu $VERSION_CODENAME" >&2; exit 1; }
-    plugins+=("docker-$plugin-plugin=$p")
+  packages=("docker-ce=$pkg" "docker-ce-cli=$pkg")
+  for c in containerd:containerd.io buildx:docker-buildx-plugin compose:docker-compose-plugin; do
+    v=$(component "${c%%:*}")
+    [ -n "$v" ] || { echo "install: the versions file gives no ${c%%:*} version" >&2; exit 1; }
+    p=$(package "${c#*:}" "$v")
+    [ -n "$p" ] || { echo "install: ${c#*:} $v is not in Docker's repository for Ubuntu $VERSION_CODENAME" >&2; exit 1; }
+    packages+=("${c#*:}=$p")
   done
-  apt-get install -y -qq --allow-downgrades "docker-ce=$pkg" "docker-ce-cli=$pkg" "containerd.io=$containerd_pkg" \
-    "${plugins[@]}"
+  apt-get install -y -qq --allow-downgrades "${packages[@]}"
 fi
 
 systemctl enable --now docker
