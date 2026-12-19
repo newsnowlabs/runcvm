@@ -34,11 +34,8 @@ ARG ALPINE_DISTFILES_MIRROR=
 
 # The aports commits the Alpine build stages check out, on the <version>-stable branch of
 # ALPINE_VERSION (APORTS_REF) and of ALPINE_KERNEL_VERSION (APORTS_KERNEL_REF)
-ARG APORTS_REF=a48e888d13f9b7ed32ce693a2d884f93846f5448
+ARG APORTS_REF=196ad97bad81c7957aef72bd308d0fc7c2193ef7
 ARG APORTS_KERNEL_REF=a48e888d13f9b7ed32ce693a2d884f93846f5448
-
-# The dropbear-epka commit, for dropbear's EPKA plugin
-ARG DROPBEAR_EPKA_REF=432c8187dbc6a778b0e2bcd1d76292d0e3ae33b8
 
 # The kernel.org site the build downloads upstream sources from (e2fsprogs), as a base URL under
 # which kernel.org's /pub tree lies. The default, https://cdn.kernel.org, is kernel.org's content
@@ -148,36 +145,19 @@ abuild -rFf
 EOF
 
 # --- BUILD STAGE ---
-# Build patched dropbear with epka plugin, which accepts only the plugin's keys
-# and runs commands with RunCVM's bash, without reading the image's /etc/passwd,
-# /etc/shadow, /etc/shells or authorized_keys
+# Build patched dropbear, which accepts only the keys in RunCVM's own authorized_keys file
+# (/.runcvm/dropbear/authorized_keys) and runs commands with RunCVM's bash, without reading the
+# image's /etc/passwd, /etc/shadow, /etc/shells or ~/.ssh/authorized_keys
 FROM alpine-sdk as alpine-dropbear
-
-ARG DROPBEAR_EPKA_REF
 
 ADD patches/dropbear/runcvm.patch /root/aports/main/dropbear/runcvm.patch
 
 RUN <<EOF
 set -e
 cd /root/aports/main/dropbear
-sed -ri '/--disable-pututline/a --enable-plugin \\' APKBUILD
 echo 'sha512sums="${sha512sums}$(sha512sum runcvm.patch)"' >>APKBUILD
 echo 'source="${source}runcvm.patch"' >>APKBUILD
 abuild -rFf
-
-cd /root
-git init -q dropbear-epka
-cd dropbear-epka
-git fetch -q --depth 1 https://github.com/fabriziobertocci/dropbear-epka.git "$DROPBEAR_EPKA_REF"
-git checkout -q FETCH_HEAD
-apk add --no-cache automake autoconf libtool
-libtoolize --force
-aclocal
-autoheader || true
-automake --force-missing --add-missing
-autoconf
-./configure
-make install
 EOF
 
 # --- BUILD STAGE ---
@@ -275,9 +255,7 @@ RUN ALPINE_ARCH=$(uname -m) && \
 COPY --from=e2fsprogs /usr/local/sbin/mke2fs /sbin/mke2fs
 
 # Install patched dropbear
-# dropbear's EPKA plugin, libepka_file.so, is bundled from /usr/lib/dropbear (see BUNDELF_EXTRA_LIBS)
 COPY --from=alpine-dropbear /root/packages/main /tmp/dropbear-pkgs/
-COPY --from=alpine-dropbear /usr/local/lib/libepka_file.so /usr/lib/dropbear/
 RUN ALPINE_ARCH=$(uname -m) && \
     apk add --allow-untrusted /tmp/dropbear-pkgs/$ALPINE_ARCH/dropbear-ssh*.apk \
                               /tmp/dropbear-pkgs/$ALPINE_ARCH/dropbear-dbclient*.apk \
@@ -286,7 +264,7 @@ RUN ALPINE_ARCH=$(uname -m) && \
 # Patch the binaries and set up symlinks
 COPY build-utils/make-bundelf-bundle.sh /usr/local/bin/make-bundelf-bundle.sh
 ENV BUNDELF_BINARIES="busybox bash jq ip bridge nc mke2fs blkid findmnt dnsmasq nft mount s6-applyuidgid qemu-system-x86_64 qemu-ga /usr/lib/qemu/virtiofsd tput coreutils getent dropbear dbclient dropbearkey"
-ENV BUNDELF_EXTRA_LIBS="/usr/libexec/coreutils /usr/lib/dropbear/libepka_file.so /usr/lib/qemu/*.so"
+ENV BUNDELF_EXTRA_LIBS="/usr/libexec/coreutils /usr/lib/qemu/*.so"
 ENV BUNDELF_CODE_PATH="/opt/runcvm"
 ENV BUNDELF_EXEC_PATH="/.runcvm/guest"
 
@@ -611,8 +589,7 @@ RUN for d in /opt/runcvm/kernels/*; do \
 
 # Every file in the package must be readable, and every directory searchable, by all users, as
 # RunCVM's binaries load their libraries (and Podman may run the runtime) as users other than root;
-# and everything writable by root only, as the VM's dropbear, running as root, loads its plugin
-# from the package.
+# and everything writable by root only, as the VM's dropbear runs as root from the package.
 RUN bad=$(find /opt/runcvm ! -type l \( ! -perm -o=r -o -type d ! -perm -o=x -o -perm /022 \)) || \
       { echo "Checking permissions in /opt/runcvm failed" >&2; exit 1; } && \
     [ -z "$bad" ] || { echo "Files with the wrong permissions in /opt/runcvm:" >&2; echo "$bad" | head -20 >&2; exit 1; }

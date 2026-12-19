@@ -1,6 +1,6 @@
 --- a/src/cli-chansession.c
 +++ b/src/cli-chansession.c
-@@ -68,7 +68,19 @@
+@@ -68,7 +68,19 @@ static void cli_chansessreq(struct Channel *channel) {
  		cli_ses.retval = buf_getint(ses.payload);
  		TRACE(("got exit-status of '%d'", cli_ses.retval))
  	} else if (strcmp(type, "exit-signal") == 0) {
@@ -67,7 +67,7 @@
  
  /* Set NON_INETD_MODE if you require daemon functionality (ie Dropbear listens
   * on chosen ports and keeps accepting connections. This is the default.
-@@ -234,13 +240,13 @@ group1 in Dropbear server too */
+@@ -251,13 +257,13 @@ group1 in Dropbear server too */
  #define DO_HOST_LOOKUP 0
  
  /* Whether to print the message of the day (MOTD). */
@@ -164,34 +164,9 @@
  	TRACE(("uid = %d", ses.authstate.pw_uid))
  	TRACE(("leave checkusername"))
  	return DROPBEAR_SUCCESS;
---- a/src/svr-authpubkey.c
-+++ b/src/svr-authpubkey.c
-@@ -74,7 +74,7 @@
- static char * authorized_keys_filepath(void);
- static int checkpubkey(const char* keyalgo, unsigned int keyalgolen,
- 		const unsigned char* keyblob, unsigned int keybloblen,
--		struct PubKeyOptions **ret_options);
-+		struct PubKeyOptions **ret_options) __attribute__((unused));
- static int checkpubkeyperms(void);
- static void send_msg_userauth_pk_ok(const char* sigalgo, unsigned int sigalgolen,
- 		const unsigned char* keyblob, unsigned int keybloblen);
-@@ -161,11 +161,8 @@ void svr_auth_pubkey(int valid_user) {
-         }
-     }
- #endif
--	/* check if the key is valid */
--	if (auth_failure) {
--		int status = checkpubkey(keyalgo, keyalgolen, keyblob, keybloblen, &pubkey_options);
--		auth_failure = (status != DROPBEAR_SUCCESS);
--	}
-+	/* Keys are accepted only through the EPKA plugin: the image's
-+	 * ~/.ssh/authorized_keys is never read. */
- 
- 	if (auth_failure) {
- 		/* MAX_PUBKEY_QUERIES allows a greater limit of pubkey queries
 --- a/src/svr-chansession.c
 +++ b/src/svr-chansession.c
-@@ -622,9 +622,12 @@ static int sessionpty(struct ChanSess * chansess) {
+@@ -624,9 +624,12 @@ static int sessionpty(struct ChanSess * chansess) {
  		dropbear_exit("Out of memory"); /* TODO disconnect */
  	}
  
@@ -207,3 +182,15 @@
  	pty_setowner(pw, chansess->tty);
  
  	/* Set up the rows/col counts */
+--- a/src/svr-runopts.c
++++ b/src/svr-runopts.c
+@@ -175,7 +175,8 @@ void svr_getopts(int argc, char ** argv) {
+ 	svr_opts.hostkey = NULL;
+ 	svr_opts.delay_hostkey = 0;
+ 	svr_opts.pidfile = expand_homedir_path(DROPBEAR_PIDFILE);
+-	svr_opts.authorized_keys_dir = "~/.ssh";
++	/* The only authorized_keys file is RunCVM's, not the image's ~/.ssh/authorized_keys */
++	svr_opts.authorized_keys_dir = "/.runcvm/dropbear";
+ #if DROPBEAR_SVR_LOCALANYFWD
+ 	svr_opts.nolocaltcp = 0;
+ #endif
