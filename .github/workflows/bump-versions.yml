@@ -1,0 +1,55 @@
+# Weekly, and by hand: .github/bump-versions finds newer releases of the components whose
+# versions CI pins (Docker's packages, the static Podman builds, the aports commits that the
+# build checks out), and opens a pull request for each new version, which moves its pin. Each
+# version has one pull request, ever: closing one unmerged skips its version. The pull
+# requests' own CI runs test the new versions.
+#
+# The pull requests come from the secret VERSION_BUMP_TOKEN: a GitHub App's or a person's token
+# that may push branches and open pull requests. A pull request that the workflow's own
+# GITHUB_TOKEN opens starts no workflow, so its CI would not run. The repository variable
+# VERSION_BUMP_DRAFT, set to true, opens the pull requests as drafts.
+#
+# By hand, dry_run prints each change and its pull request's description, and pushes nothing.
+name: Bump versions
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: print the changes; push nothing and open no pull request
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: bump-versions
+
+jobs:
+  bump:
+    if: github.repository == 'newsnowlabs/runcvm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check the token
+        if: inputs.dry_run != true
+        env:
+          TOKEN: ${{ secrets.VERSION_BUMP_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::the secret VERSION_BUMP_TOKEN is not set"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ inputs.dry_run == true && github.token || secrets.VERSION_BUMP_TOKEN }}
+      - name: Bump versions
+        env:
+          GH_TOKEN: ${{ inputs.dry_run == true && github.token || secrets.VERSION_BUMP_TOKEN }}
+          BASE: ${{ github.event.repository.default_branch }}
+          DRAFT: ${{ vars.VERSION_BUMP_DRAFT == 'true' }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then .github/bump-versions --dry-run; else .github/bump-versions; fi

@@ -1,0 +1,364 @@
+#!/bin/bash
+# Finds newer releases of the components whose versions CI pins, and opens a pull request for
+# each new version, which moves its pin. The pull request's CI then tests the new version, and
+# merging it adopts the version.
+#
+# Usage: bump-versions [--dry-run]
+#   --dry-run   print each change and its diff; push nothing and open no pull request
+#
+# The components and their pins:
+#   docker-<major>   a docker line of tests/engines/docker/versions (pr or older set): the newest
+#                    release of its major version in Docker's apt repository. A new major version
+#                    moves the pr line to it, and adds the newest release of the pr line's major
+#                    version to the older set.
+#   containerd, buildx, compose
+#                    their lines of tests/engines/docker/versions: the newest release in Docker's
+#                    apt repository
+#   podman-<series>  the lines of tests/engines/podman/static-versions for each version series
+#                    that its table gives as <major>.<minor>.x (the newest release of the
+#                    series) or <major>.x upstream (the newest release): the archives' hashes,
+#                    after their signatures are checked
+#   aports, aports-kernel
+#                    APORTS_REF and APORTS_KERNEL_REF in the Dockerfile: the newest commit on
+#                    the Alpine stable branch that changes a recipe that the build checks out
+# Docker's packages must be in the repository for both amd64 and arm64.
+#
+# Each new version has one pull request, from branch bump/<component>-<version>, and never a
+# second: if a pull request from that branch exists, open, closed or merged, nothing happens for
+# that version. Closing a pull request unmerged so skips its version. A pull request for a newer
+# version of a component closes the component's open pull requests for older versions.
+#
+# Environment:
+#   GH_TOKEN      a token that may push branches and open pull requests (not the workflow's
+#                 GITHUB_TOKEN, whose pull requests start no CI)
+#   BASE          the branch that changes start from, and that pull requests target (main)
+#   DRAFT         true: open the pull requests as drafts (false)
+# Needs bash 4 or later, git, gh, curl, jq, gpg and GNU sort, and runs in a clone of the
+# repository.
+
+set -eo pipefail
+
+DRY_RUN=false
+[ "$1" = --dry-run ] && DRY_RUN=true
+BASE=${BASE:-main}
+DRAFT=${DRAFT:-false}
+REPO_ROOT=$(git rev-parse --show-toplevel)
+DOCKER_VERSIONS=tests/engines/docker/versions
+PODMAN_VERSIONS=tests/engines/podman/static-versions
+DOCKER_REPO=https://download.docker.com/linux/ubuntu/dists/noble/stable
+PODMAN_STATIC=mgoltzsche/podman-static
+PODMAN_KEY=0CCF102C4F95D89E583FF1D4F8B5AF50344BB503
+APORTS=alpinelinux/aports
+WORK=$(mktemp -d)
+# The Podman signing key goes in a keyring of the script's own.
+export GNUPGHOME=$WORK/gnupg
+mkdir -m 700 "$GNUPGHOME"
+cleanup() {
+  local t
+  for t in tree base; do git -C "$REPO_ROOT" worktree remove --force "$WORK/$t" >/dev/null 2>&1 || true; done
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+log() { echo "bump-versions: $*" >&2; }
+
+# The newest version in versions on stdin, by GNU sort's version order.
+newest() { sort -V | tail -n 1; }
+
+# --- Docker's apt repository ---
+
+# Prints "<package> <upstream version>" for each package version in Docker's repository that is
+# in it for both amd64 and arm64.
+docker_packages() {
+  local arch
+  for arch in amd64 arm64; do
+    curl -fsSL "$DOCKER_REPO/binary-$arch/Packages" |
+      awk '/^Package: /{ p = $2 } /^Version: /{ v = $2; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print p, v }' |
+      sort -u
+  done | sort | uniq -d
+}
+
+# Prints the upstream versions of package $1 in Docker's repository.
+docker_versions() { awk -v p="$1" '$1 == p { print $2 }' "$WORK/docker-packages"; }
+
+# --- Changes ---
+
+# Starts a change from $BASE in a worktree of its own, at $WORK/tree. The pins are read from
+# $BASE's files, in the worktree $WORK/base.
+start_change() {
+  git -C "$REPO_ROOT" worktree remove --force "$WORK/tree" >/dev/null 2>&1 || true
+  git -C "$REPO_ROOT" worktree add -q --detach "$WORK/tree" "origin/$BASE"
+}
+
+# Prints the number of an existing pull request from branch $1, in any state.
+existing_pr() {
+  gh pr list --repo "$REPO" --head "$1" --state all --json number --jq '.[0].number // empty'
+}
+
+# Proposes the change in $WORK/tree as version $2 of component $1: commits it on branch
+# bump/<component>-<version>, pushes it and opens a pull request with title $3, labels $4
+# (comma-separated) and the description in file $5, unless a pull request from the branch
+# exists. Then closes the component's open pull requests for older versions.
+propose() {
+  local component=$1 version=$2 title=$3 labels=$4 body=$5 branch number old
+  branch="bump/$component-$version"
+  if git -C "$WORK/tree" diff --quiet; then
+    log "$component $version: the change changes nothing"
+    return 1
+  fi
+  number=$(existing_pr "$branch")
+  if [ -n "$number" ]; then
+    log "$component $version: pull request #$number exists"
+    return 0
+  fi
+  if [ "$DRY_RUN" = true ]; then
+    echo "=== $branch: $title (labels: $labels)"
+    git -C "$WORK/tree" --no-pager diff
+    echo "--- description:"
+    cat "$body"
+    return 0
+  fi
+  git -C "$WORK/tree" commit -q -a -F - <<<"$title"
+  git -C "$WORK/tree" push -q --force origin "HEAD:refs/heads/$branch"
+  local args=(--repo "$REPO" --base "$BASE" --head "$branch" --title "$title" --body-file "$body")
+  [ "$DRAFT" = true ] && args+=(--draft)
+  local label
+  IFS=, read -ra label_list <<<"$labels"
+  for label in "${label_list[@]}"; do args+=(--label "$label"); done
+  number=$(gh pr create "${args[@]}" | grep -o '[0-9]*$')
+  # The squash commit message names the pull request.
+  sed -i "s/(#N)\$/(#$number)/" "$body"
+  gh pr edit "$number" --repo "$REPO" --body-file "$body" >/dev/null
+  log "$component $version: opened pull request #$number"
+  # The component's open pull requests for older versions
+  for old in $(gh pr list --repo "$REPO" --state open --limit 500 --json number,headRefName \
+      --jq ".[] | select(.headRefName != \"$branch\") | select(.headRefName | startswith(\"bump/$component-\")) | .number"); do
+    gh pr close "$old" --repo "$REPO" --comment "Superseded by #$number." >/dev/null
+    log "$component: closed pull request #$old, superseded by #$number"
+  done
+}
+
+# Writes a pull request's description to file $1: the text on stdin, then the squash commit
+# message, with title $2 and body $3, which is wrapped at 72 columns.
+describe() {
+  {
+    cat
+    printf '\n## Squash commit message\n\n%s\n%s (#N)\n\n%s\n%s\n\n' '```' "$2" "$(tr '\n' ' ' <<<"$3" | fold -s -w 72 | sed 's/ *$//')" '```'
+    echo "Opened by .github/bump-versions, which CI's weekly bump-versions workflow runs."
+  } >"$1"
+}
+
+# --- docker-<major> ---
+
+# Sets the version of the docker line of set $1 with version $2 to $3, in $WORK/tree.
+set_docker_line() {
+  awk -v set="$1" -v old="$2" -v new="$3" '
+    !/^#/ && $1 == "docker" && $2 == old && $3 == set { sub(old, new) } { print }
+  ' "$WORK/tree/$DOCKER_VERSIONS" >"$WORK/versions" && cp "$WORK/versions" "$WORK/tree/$DOCKER_VERSIONS"
+}
+
+bump_docker() {
+  local pr pr_major set old major new newest_all title body
+  pr=$(awk '!/^#/ && $1 == "docker" && $3 == "pr" { print $2 }' "$DOCKER_VERSIONS")
+  pr_major=${pr%%.*}
+  newest_all=$(docker_versions docker-ce | newest)
+  while read -r set old; do
+    major=${old%%.*}
+    new=$(docker_versions docker-ce | awk -v m="$major" -F. '$1 == m' | newest)
+    if [ "$set" = pr ] && [ "${newest_all%%.*}" -gt "$pr_major" ]; then
+      # A new major version: the pr line moves to it, and the pr line's major version joins the
+      # older set.
+      new=$newest_all
+      start_change
+      set_docker_line pr "$old" "$new"
+      awk -v line="docker       $(docker_versions docker-ce | awk -v m="$major" -F. '$1 == m' | newest)  older" '
+        { print } !/^#/ && $1 == "docker" && $3 == "pr" { print line }
+      ' "$WORK/tree/$DOCKER_VERSIONS" >"$WORK/versions" && cp "$WORK/versions" "$WORK/tree/$DOCKER_VERSIONS"
+      title="CI: test Docker $new (a new major version)"
+      body="Docker $new, a new major version, is now the Docker that every CI job runs
+under, in place of $old. The newest release of Docker $major joins the
+older set."
+      describe "$WORK/body" "$title" "$body" <<EOF
+A new major version of Docker Engine: $new. This moves the \`pr\` line of \`$DOCKER_VERSIONS\` from $old to $new, and adds the newest release of Docker $major to the \`older\` set, as the file defines the sets.
+
+A new major version is a policy choice: check that RunCVM supports it, and whether the \`older\` set should drop its oldest version.
+
+Release notes: https://docs.docker.com/engine/release-notes/${new%%.*}/
+EOF
+      propose "docker-${new%%.*}" "$new" "$title" ci:docker:all "$WORK/body" || true
+      continue
+    fi
+    [ -n "$new" ] || { log "docker $old: no release of Docker $major in Docker's repository"; continue; }
+    [ "$(printf '%s\n%s\n' "$old" "$new" | newest)" = "$old" ] && continue
+    start_change
+    set_docker_line "$set" "$old" "$new"
+    title="CI: test Docker $new"
+    body="Docker $new in place of $old, in the $set set of $DOCKER_VERSIONS."
+    describe "$WORK/body" "$title" "$body" <<EOF
+A new release of Docker Engine $major: $new. This moves the \`$set\` line of \`$DOCKER_VERSIONS\` from $old to $new.
+
+Release notes: https://docs.docker.com/engine/release-notes/$major/
+EOF
+    propose "docker-$major" "$new" "$title" ci:docker:all "$WORK/body" || true
+  done < <(awk '!/^#/ && $1 == "docker" && ($3 == "pr" || $3 == "older") { print $3, $2 }' "$DOCKER_VERSIONS")
+}
+
+# --- containerd, buildx, compose ---
+
+bump_docker_component() {
+  local component=$1 package=$2 notes=$3 old new title body
+  old=$(awk -v c="$component" '!/^#/ && $1 == c { print $2; exit }' "$DOCKER_VERSIONS")
+  new=$(docker_versions "$package" | newest)
+  if [ -z "$old" ] || [ -z "$new" ]; then log "$component: no version found ($old, $new)"; return 0; fi
+  [ "$(printf '%s\n%s\n' "$old" "$new" | newest)" = "$old" ] && return 0
+  start_change
+  awk -v c="$component" -v old="$old" -v new="$new" '!/^#/ && $1 == c && $2 == old { sub(old, new) } { print }' \
+    "$WORK/tree/$DOCKER_VERSIONS" >"$WORK/versions" && cp "$WORK/versions" "$WORK/tree/$DOCKER_VERSIONS"
+  title="CI: test $package $new"
+  body="$package $new in place of $old, with every Docker in the pr and older sets
+of $DOCKER_VERSIONS."
+  describe "$WORK/body" "$title" "$body" <<EOF
+A new release of Docker's \`$package\` package: $new. This moves the \`$component\` line of \`$DOCKER_VERSIONS\` from $old to $new, which every Docker in the \`pr\` and \`older\` sets is installed with.$([ "${old%%.*}" != "${new%%.*}" ] && printf '\n\nA new major version: check its release notes for changes that affect RunCVM.')
+
+Release notes: $notes
+EOF
+  propose "$component" "$new" "$title" ci:docker:all "$WORK/body" || true
+}
+
+# --- podman-<series> ---
+
+# Prints "<series> <kind>" for each row of the static-versions table that tracks releases:
+# "5.8 series" for 5.8.x, "upstream upstream" for <major>.x upstream.
+podman_series() {
+  awk '/^# The versions and the distribution releases/ { t = 1; next } t && /^#   [0-9]/ {
+      if ($2 ~ /^[0-9]+\.[0-9]+\.x$/) { s = $2; sub(/\.x$/, "", s); print s, "series" }
+      else if ($2 ~ /^[0-9]+\.x$/ && $3 == "upstream") print "upstream", "upstream"
+    } t && !/^#/ { exit }' "$PODMAN_VERSIONS"
+}
+
+bump_podman() {
+  local releases series kind old new arch sha set title body major_row
+  releases=$(gh api "repos/$PODMAN_STATIC/releases?per_page=50" --jq '.[] | select(.prerelease | not) | .tag_name | ltrimstr("v")' |
+    grep -E '^[0-9]+\.[0-9]+\.[0-9]+$')
+  while read -r series kind; do
+    if [ "$kind" = upstream ]; then
+      new=$(newest <<<"$releases")
+      major_row=$(awk '/^#   [0-9]+\.x +upstream/ { print $2 }' "$PODMAN_VERSIONS")
+      old=$(awk -v m="${major_row%.x}" '!/^#/ && $2 == "amd64" { split($1, v, "."); if (v[1] == m) print $1 }' "$PODMAN_VERSIONS" | newest)
+    else
+      new=$(grep -F "$series." <<<"$releases" | awk -v s="$series" -F. '$1 "." $2 == s' | newest)
+      old=$(awk -v s="$series" '!/^#/ && $2 == "amd64" { split($1, v, "."); if (v[1] "." v[2] == s) print $1 }' "$PODMAN_VERSIONS" | newest)
+    fi
+    if [ -z "$old" ] || [ -z "$new" ]; then log "podman $series: no version found ($old, $new)"; continue; fi
+    [ "$(printf '%s\n%s\n' "$old" "$new" | newest)" = "$old" ] && continue
+    start_change
+    for arch in amd64 arm64; do
+      curl -fsSL -o "$WORK/podman-$arch.tar.gz" \
+        "https://github.com/$PODMAN_STATIC/releases/download/v$new/podman-linux-$arch.tar.gz"
+      curl -fsSL -o "$WORK/podman-$arch.tar.gz.asc" \
+        "https://github.com/$PODMAN_STATIC/releases/download/v$new/podman-linux-$arch.tar.gz.asc"
+      gpg --batch --quiet --status-fd 1 --verify "$WORK/podman-$arch.tar.gz.asc" "$WORK/podman-$arch.tar.gz" 2>/dev/null |
+        grep "^\[GNUPG:\] VALIDSIG .* $PODMAN_KEY\$" >/dev/null ||
+        { log "podman $new $arch: the signature does not verify with key $PODMAN_KEY"; continue 2; }
+      sha=$(sha256sum "$WORK/podman-$arch.tar.gz" | cut -d' ' -f1)
+      awk -v old="$old" -v new="$new" -v arch="$arch" -v sha="$sha" '
+        !/^#/ && $1 == old && $2 == arch { sub(old, new); sub($3, sha) } { print }
+      ' "$WORK/tree/$PODMAN_VERSIONS" >"$WORK/versions" && cp "$WORK/versions" "$WORK/tree/$PODMAN_VERSIONS"
+    done
+    if [ "$kind" = upstream ] && [ "${new%%.*}" != "${old%%.*}" ]; then
+      sed -i "s/^#   ${old%%.*}\.x   /#   ${new%%.*}.x   /" "$WORK/tree/$PODMAN_VERSIONS"
+    fi
+    set=$(awk -v v="$old" '!/^#/ && $1 == v { print $4; exit }' "$PODMAN_VERSIONS")
+    title="CI: test static Podman $new"
+    body="Static Podman $new in place of $old, in the $set set of $PODMAN_VERSIONS. The hashes are those of the archives that the project's signing key signs."
+    describe "$WORK/body" "$title" "$body" <<EOF
+A new release of static Podman ($PODMAN_STATIC): $new. This moves the $old lines ($set set) of \`$PODMAN_VERSIONS\` to $new, with the archives' SHA-256 hashes. Both archives' signatures were checked against the project's signing key, $PODMAN_KEY.$([ "$kind" = upstream ] && [ "${new%%.*}" != "${old%%.*}" ] && printf '\n\nA new major version, for the upstream row: check its release notes for changes that affect RunCVM.')
+
+Release: https://github.com/$PODMAN_STATIC/releases/tag/v$new
+EOF
+    propose "podman-$series" "$new" "$title" ci:podman:all "$WORK/body" || true
+  done < <(podman_series)
+}
+
+# --- aports, aports-kernel ---
+
+# Prints the newest commit on branch $1 of aports that changes one of paths $2...
+aports_newest() {
+  local branch=$1 path newest="" sha
+  shift
+  for path; do
+    sha=$(gh api "repos/$APORTS/commits?sha=$branch&path=$path&per_page=1" --jq '.[0].sha')
+    if [ -z "$newest" ] || [ "$(gh api "repos/$APORTS/compare/$newest...$sha" --jq .status)" = ahead ]; then
+      newest=$sha
+    fi
+  done
+  echo "$newest"
+}
+
+# Prints "<recipe> <pkgver>-r<pkgrel>" for recipe $2 at aports commit $1.
+aports_recipe() {
+  curl -fsSL "https://raw.githubusercontent.com/$APORTS/$1/$2/APKBUILD" |
+    awk -v r="$2" -F= '/^pkgver=/ { v = $2 } /^pkgrel=/ { p = $2 } END { print r, v "-r" p }'
+}
+
+bump_aports() {
+  local component=$1 arg=$2 version_arg=$3 branch old new path changes title body
+  shift 3
+  branch="$(awk -F= -v a="$version_arg" '$1 == "ARG " a { print $2; exit }' Dockerfile)-stable"
+  old=$(awk -F= -v a="$arg" '$1 == "ARG " a { print $2; exit }' Dockerfile)
+  new=$(aports_newest "$branch" "$@")
+  if [ -z "$old" ] || [ -z "$new" ]; then log "$component: no commit found ($old, $new)"; return 0; fi
+  case "$(gh api "repos/$APORTS/compare/$old...$new" --jq .status)" in
+    ahead) ;;
+    identical|behind) return 0 ;;
+    *) log "$component: $new is not on the same line as $old"; return 0 ;;
+  esac
+  changes=$(for path; do
+    sha=$(gh api "repos/$APORTS/commits?sha=$new&path=$path&per_page=1" --jq '.[0].sha')
+    [ "$(gh api "repos/$APORTS/compare/$old...$sha" --jq .status)" = ahead ] || continue
+    o=$(aports_recipe "$old" "$path")
+    n=$(aports_recipe "$new" "$path")
+    if [ "$o" = "$n" ]; then
+      echo "- \`$path\`: ${o#* }, with changes to its other files"
+    else
+      echo "- \`$path\`: ${o#* } → ${n#* }"
+    fi
+  done)
+  start_change
+  sed -i "s/^ARG $arg=$old\$/ARG $arg=$new/" "$WORK/tree/Dockerfile"
+  title="Build: $arg moves to aports ${new:0:10} ($branch)"
+  body="$arg moves from ${old:0:10} to ${new:0:10}, the newest commit on aports'
+$branch branch that changes a recipe that the build checks out."
+  describe "$WORK/body" "$title" "$body" <<EOF
+$arg in the Dockerfile moves from \`${old:0:10}\` to \`${new:0:10}\`, the newest commit on aports' \`$branch\` branch that changes one of the recipes that the build checks out with it. The recipes that change:
+
+$changes
+
+Changes: https://github.com/$APORTS/compare/$old...$new
+EOF
+  propose "$component" "${new:0:10}" "$title" ci:all "$WORK/body" || true
+}
+
+# --- Main ---
+
+cd "$REPO_ROOT"
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+git fetch -q origin "$BASE"
+git worktree add -q --detach "$WORK/base" "origin/$BASE"
+cd "$WORK/base"
+gpg --batch --quiet --keyserver hkps://keyserver.ubuntu.com --recv-keys "$PODMAN_KEY" 2>/dev/null ||
+  log "the Podman signing key could not be fetched; podman bumps will fail their signature checks"
+git -C "$REPO_ROOT" config user.name >/dev/null || git -C "$REPO_ROOT" config user.name "github-actions[bot]"
+git -C "$REPO_ROOT" config user.email >/dev/null ||
+  git -C "$REPO_ROOT" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+docker_packages >"$WORK/docker-packages"
+[ -s "$WORK/docker-packages" ] || { log "Docker's repository gave no packages"; exit 1; }
+
+bump_docker
+bump_docker_component containerd containerd.io https://github.com/containerd/containerd/releases
+bump_docker_component buildx docker-buildx-plugin https://github.com/docker/buildx/releases
+bump_docker_component compose docker-compose-plugin https://github.com/docker/compose/releases
+bump_podman
+bump_aports aports APORTS_REF ALPINE_VERSION main/seabios main/dnsmasq main/dropbear community/virtiofsd
+bump_aports aports-kernel APORTS_KERNEL_REF ALPINE_KERNEL_VERSION main/mkinitfs
