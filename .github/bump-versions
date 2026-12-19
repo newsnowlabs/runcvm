@@ -29,8 +29,8 @@
 # version of a component closes the component's open pull requests for older versions.
 #
 # Environment:
-#   GH_TOKEN      a token that may push branches and open pull requests (not the workflow's
-#                 GITHUB_TOKEN, whose pull requests start no CI)
+#   GH_TOKEN      a token that may push branches and open pull requests: a GitHub App's, not the
+#                 workflow's GITHUB_TOKEN, whose pull requests start no CI
 #   BASE          the branch that changes start from, and that pull requests target (main)
 #   DRAFT         true: open the pull requests as drafts (false)
 # Needs bash 4 or later, git, gh, curl, jq, gpg and GNU sort, and runs in a clone of the
