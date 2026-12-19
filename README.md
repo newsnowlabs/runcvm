@@ -1789,6 +1789,11 @@ Each `docker exec`, and each `docker run` not detached, that a test runs through
 
 Helpers for tests are in `tests/framework.sh` (bash) and `tests/framework.py` (Python), with the same names: unique per-run names (`unique`), labels that let the runner remove leftovers (`labels`), options for RunCVM Container/VMs (`vm_opts`), recorded checks (`check`, `check_cmd`, `expect_exit`), parameters (`param`), polling with deadlines (`wait_for`, `wait_for_exec`), results volumes (`volume_create`, `volume_read`), the location of RunCVM's scripts in a clone or the installed package (`scripts_dir`, `source_tree`), `skip` and `finish`.
 
+When a test fails, the helpers log what can explain the failure:
+- `wait_for`, when it times out, logs the end of the last attempt's output.
+- At exit, a failed test logs the state and the last 20 lines of the logs of its containers. In Python, the framework keeps these when it removes each container, and logs them only for the containers that the failed checks name (by the name given to `unique`), or for all of them if no check names one. In bash, the containers are those that `nodes` names.
+- In Python, `check` takes `context`: text, or a function that returns it (e.g. a command's output). If the check fails, the framework logs its last lines.
+
 Tests run at the same time as other tests: in CI, the AWS job runs several shards at once on one host. So a test does not use fixed names, host ports, host files or subnets that another test could use:
 - Docker objects have names from `unique`, and the labels from `labels`.
 - Published ports are ones that the engine chooses (e.g. `-p 127.0.0.1::80`).

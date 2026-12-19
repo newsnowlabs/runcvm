@@ -81,6 +81,6 @@ for (name, init, command, ending, expected), (survived, output) in zip(CASES, re
         t.check("%s, %s: Container/VM ran" % (name, "--init" if init else "no --init"), True, False)
         t.log("output:\n%s" % output)
         continue
-    t.check(desc, expected, survived)
+    t.check(desc, expected, survived, context=output)
 
 t.finish()

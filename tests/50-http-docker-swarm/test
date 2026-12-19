@@ -166,7 +166,7 @@ replicas() {
 }
 
 # Succeed once every replica has launched, or once a node has stopped, which check_nodes then
-# reports: wait_for discards the output of what it runs.
+# reports: wait_for shows the output of what it runs only when it times out.
 replicas_launched_or_node_stopped() {
   [ -n "$(stopped_nodes)" ] || [ "$(replicas)" = "$NODES/$NODES" ]
 }
@@ -243,6 +243,12 @@ do
 done
 
 log "Completed $NODE test $TESTS times, with $ERRORS errors"
+
+# On errors, the http service's tasks tell a failed replica from a fault in routing.
+if [ $ERRORS -gt 0 ]; then
+  log "${NODE}1: docker service ps http:"
+  docker exec ${NODE}1 docker service ps http 2>&1 | tail -n 20 | sed "s/^/> (${NODE}1) > /"
+fi
 
 # Uncomment to debug:
 # log "Falling to shell, type CTRL+D to exit and clean up"; bash -i

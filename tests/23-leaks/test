@@ -36,6 +36,9 @@ def run(ending):
     info = json.loads(t.docker("inspect", name).stdout or "[{}]")[0]
     mounts = [cid] + [d for d in [((info.get("GraphDriver") or {}).get("Data") or {}).get("MergedDir")] if d]
     seen = bool(host_processes_in([cid])) and bool(host_mounts_of(mounts))
+    detail = None if seen else (
+        "host processes in its cgroup: %d\nhost mounts of its root filesystem: %d\nlooked for: %s"
+        % (len(host_processes_in([cid])), len(host_mounts_of(mounts)), ", ".join(mounts)))
     if ending == "exit":
         t.docker("exec", "-d", name, "sh", "-c", "sleep 1; kill 1")
         t.docker("wait", name, timeout=BOOT_TIMEOUT)
@@ -44,7 +47,7 @@ def run(ending):
     elif ending == "kill":
         t.docker("kill", name)
     t.docker("rm", "-f", name)
-    return cid, mounts, seen
+    return cid, mounts, seen, detail
 
 
 def host_processes_in(ids):
@@ -72,7 +75,7 @@ for ending, result in zip(ENDINGS, results):
     t.check("%s: Container/VM ran" % ending, True, bool(result))
     if result:
         t.check("%s: its host processes and root filesystem mount detectable while running" % ending,
-                True, result[2])
+                True, result[2], context=result[3])
 ids = [r[0] for r in results if r]
 mounts = [m for r in results if r for m in r[1]]
 
