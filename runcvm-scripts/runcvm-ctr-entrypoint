@@ -410,7 +410,7 @@ fi
 # - 'docker exec': dbclient connects from the bridge's address, which is source-NATed to
 #   $RUNCVM_DNS_IP; the VM's replies, which it sends on its link to the bridge (or towards the
 #   gateway, where the VM has no route to $RUNCVM_DNS_IP on its link), are diverted.
-# - DNS: the VM's UDP requests to $RUNCVM_DNS_IP (only where it is the VM's DNS server, as an
+# - DNS: the VM's UDP and TCP requests to $RUNCVM_DNS_IP (only where it is the VM's DNS server, as an
 #   address inherited from an outer RunCVM VM must reach that VM's dnsmasq through the gateway) are
 #   diverted and redirected to dnsmasq.
 # - VNC: connections to the VM's address on the VNC port (5900 + display number), published from
@@ -444,8 +444,10 @@ if [ "$RUNCVM_DNS_ONLINK" = "1" ]; then
 fi
 
 if [ "$RUNCVM_DNS" = "1" ]; then
-  BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "udp dport 53" "DNS: deliver the VM's requests to dnsmasq")
-  NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP udp dport 53 redirect comment \"DNS: hand the VM's requests to dnsmasq\""
+  for proto in udp tcp; do
+    BRIDGE_RULES+=$'\n'$(divert "tap-$QEMU_BRIDGE_IF" "$RUNCVM_DNS_IP" "$proto dport 53" "DNS: deliver the VM's requests to dnsmasq")
+    NAT_PREROUTING_RULES+=$'\n'"ip daddr $RUNCVM_DNS_IP $proto dport 53 redirect comment \"DNS: hand the VM's requests to dnsmasq\""
+  done
 fi
 
 # Docker's DNS: dockerd sends some of its queries to upstream servers from the container's network
