@@ -240,7 +240,9 @@ for case, results in zip(CASES, t.parallel(run, list(CASES), remove=True)):
     filtered = "0" if case in UNCONFINED else "2"
     qemu_mode, qemu_args = results.get("qemu", (None, ""))
     t.check("%s: init's Seccomp mode" % case, filtered, results["init"])
-    t.check("%s: QEMU's Seccomp mode" % case, filtered, qemu_mode)
+    t.check("%s: QEMU's Seccomp mode" % case, filtered, qemu_mode,
+            context=lambda: "QEMU's command line: %s" % qemu_args if "qemu" in results
+            else "no qemu-system process found in the container")
     listed = listed_calls()
     profile = results.get("profile")
     if t.check("%s: bundle's seccomp profile read" % case, True, profile is not None):
@@ -305,11 +307,14 @@ for case, results in zip(CASES, t.parallel(run, list(CASES), remove=True)):
         t.check("%s: QEMU holds an io_uring instance" % case, holds, fds > 0)
     if case in DISKLESS:
         continue
-    t.check("%s: QEMU's disk uses aio=%s" % (case, aio), True, ("aio=%s," % aio) in qemu_args)
+    t.check("%s: QEMU's disk uses aio=%s" % (case, aio), True, ("aio=%s," % aio) in qemu_args,
+            context=lambda: "\n".join(a for a in qemu_args.split() if "aio=" in a or "file=" in a)
+            or "QEMU's command line: %s" % (qemu_args or "(QEMU not found)"))
     t.check("%s: disk reads back what was written" % case, "written", results["disk"])
     if aio == "io_uring":
         t.check("%s: no warning that io_uring is unused" % case, False,
-                "io_uring is not used for disks" in results["logs"])
+                "io_uring is not used for disks" in results["logs"],
+                context=lambda: "\n".join(line for line in results["logs"].splitlines() if "io_uring" in line))
 
 t.check("engine-plus's denylist read", True, bool(DENIED))
 for f in ("x86_64", "aarch64", "virtiofsd"):
@@ -319,7 +324,9 @@ for f in ("x86_64", "aarch64", "virtiofsd"):
 name = t.unique("seccomp-invalid")
 r = t.docker("run", "--rm", "--name", name, *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
              "--env", "RUNCVM_SECCOMP=bogus", IMAGE, "true")
-t.check("invalid RUNCVM_SECCOMP: Container/VM fails to start", True, r.returncode != 0)
-t.check("invalid RUNCVM_SECCOMP: error names RUNCVM_SECCOMP", True, "RUNCVM_SECCOMP" in (r.stdout or ""))
+t.check("invalid RUNCVM_SECCOMP: Container/VM fails to start", True, r.returncode != 0,
+        context="exit status %d\n%s" % (r.returncode, r.stdout))
+t.check("invalid RUNCVM_SECCOMP: error names RUNCVM_SECCOMP", True, "RUNCVM_SECCOMP" in (r.stdout or ""),
+        context=r.stdout)
 
 t.finish()

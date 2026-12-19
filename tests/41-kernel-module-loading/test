@@ -72,7 +72,7 @@ def run(name, img, init):
             out[key] = value
     if r.returncode != 0 or "mount" not in out:
         t.log("exit status %d, output:\n%s" % (r.returncode, r.stdout))
-    return out, markers
+    return out, markers, "exit status %d\n%s" % (r.returncode, r.stdout)
 
 
 t.param("init", "with and without")
@@ -80,17 +80,17 @@ t.param("init", "with and without")
 for init in (False, True):
     mode = "--init" if init else "no --init"
 
-    out, markers = run("busybox" + ("-init" if init else ""), "busybox", init)
+    out, markers, output = run("busybox" + ("-init" if init else ""), "busybox", init)
     t.check("busybox, %s: kernel's module loader is RunCVM's" % mode,
             "/.runcvm/guest/scripts/runcvm-vm-modprobe", out.get("loader"))
     t.check("busybox, %s: overlay not loaded before the mount" % mode, "absent", out.get("before"))
-    t.check("busybox, %s: overlay mount" % mode, "ok", out.get("mount"))
-    t.check("busybox, %s: overlay module loaded" % mode, "loaded", out.get("module"))
+    t.check("busybox, %s: overlay mount" % mode, "ok", out.get("mount"), output)
+    t.check("busybox, %s: overlay module loaded" % mode, "loaded", out.get("module"), output)
 
-    out, markers = run("own-modprobe" + ("-init" if init else ""), image, init)
-    t.check("own modprobe, %s: overlay mount" % mode, "ok", out.get("mount"))
-    t.check("own modprobe, %s: overlay module loaded" % mode, "loaded", out.get("module"))
+    out, markers, output = run("own-modprobe" + ("-init" if init else ""), image, init)
+    t.check("own modprobe, %s: overlay mount" % mode, "ok", out.get("mount"), output)
+    t.check("own modprobe, %s: overlay module loaded" % mode, "loaded", out.get("module"), output)
     t.check("own modprobe, %s: the image's modprobe loaded it" % mode, True,
-            any(m.split()[-1:] in (["overlay"], ["fs-overlay"]) for m in markers))
+            any(m.split()[-1:] in (["overlay"], ["fs-overlay"]) for m in markers), output)
 
 t.finish()

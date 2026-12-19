@@ -211,6 +211,13 @@ def exec_ok(container, *cmd):
     return r.returncode == 0, r.stdout.decode("utf-8", "backslashreplace")
 
 
+def ping_context(out, container):
+    """Context for a failed ping: its output, then CONTAINER's addresses, routes and neighbours,
+    read only when the check fails."""
+    return lambda: "%s\n--- %s:\n%s" % (out.rstrip(), container, exec_ok(
+        container, "sh", "-c", "ip -o addr; ip route; ip -6 route; ip neigh")[1])
+
+
 if SUDO is None:
     t.skip("building the LAN (veth pair and network namespace) needs root, or passwordless sudo")
 
@@ -281,29 +288,30 @@ t.check("'docker exec' output", "macvlan-exec-ok\n", out if ok else "exec failed
 # The Container/VM reaches the LAN peer, and the LAN peer reaches the Container/VM (unicast, which
 # needs ARP to resolve each MAC on the segment).
 ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", GW_IP)
-t.check("Container/VM -> LAN peer ping", True, ok)
+t.check("Container/VM -> LAN peer ping", True, ok, context=ping_context(out, vm))
 
 r = host("ip", "netns", "exec", NS, "ping", "-c", "2", "-w", "6", VM_IP, timeout=10)
-t.check("LAN peer -> Container/VM ping", 0, r.returncode)
+t.check("LAN peer -> Container/VM ping", 0, r.returncode, context=ping_context(r.stdout, vm))
 
 # The Container/VM reaches a multicast group on the segment (the peer replies).
 ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", MCAST)
-t.check("Container/VM -> multicast reply received", True, "bytes from" in out)
+t.check("Container/VM -> multicast reply received", True, "bytes from" in out, context=ping_context(out, vm))
 
 # The Container/VM reaches an address off the network through its default route, and is reached
 # from it: the LAN peer, as the network's gateway, is its router to that address.
 ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", OFFNET_IP)
-t.check("Container/VM -> address off the network, through the gateway", True, ok)
+t.check("Container/VM -> address off the network, through the gateway", True, ok, context=ping_context(out, vm))
 
 r = host("ip", "netns", "exec", NS, "ping", "-c", "2", "-w", "6", "-I", OFFNET_IP, VM_IP, timeout=10)
-t.check("address off the network -> Container/VM, through the gateway", 0, r.returncode)
+t.check("address off the network -> Container/VM, through the gateway", 0, r.returncode,
+        context=ping_context(r.stdout, vm))
 
 # The Container/VM and the plain container reach each other (two macvlan siblings on one parent).
 if t.wait_for_exec(peer, BOOT_TIMEOUT):
     ok, out = exec_ok(peer, "ping", "-c", "2", "-w", "4", VM_IP)
-    t.check("plain container -> Container/VM ping", True, ok)
+    t.check("plain container -> Container/VM ping", True, ok, context=ping_context(out, vm))
     ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", RUNC_IP)
-    t.check("Container/VM -> plain container ping", True, ok)
+    t.check("Container/VM -> plain container ping", True, ok, context=ping_context(out, vm))
     check_by_name("Container/VM resolves the plain container's name", dns,
                   lambda: "(%s)" % RUNC_IP in exec_ok(vm, "ping", "-c", "1", "-w", "4", peer)[1])
 else:
@@ -330,7 +338,8 @@ if t.check("Container/VM answers 'docker exec' after restart, with no host at th
     ok, out = exec_ok(vm, "echo", "macvlan-exec-ok")
     t.check("'docker exec' output after restart", "macvlan-exec-ok\n", out if ok else "exec failed: " + out)
     ok, out = exec_ok(vm, "ping", "-c", "2", "-w", "4", RUNC_IP)
-    t.check("Container/VM -> plain container ping, with no host at the gateway address", True, ok)
+    t.check("Container/VM -> plain container ping, with no host at the gateway address", True, ok,
+            context=ping_context(out, vm))
     check_by_name("Container/VM resolves the plain container's name, with no host at the gateway address",
                   dns, lambda: "(%s)" % RUNC_IP in exec_ok(vm, "ping", "-c", "1", "-w", "4", peer)[1])
 
@@ -382,18 +391,20 @@ else:
         t.wait_for("duplicate address detection on %s's link-local address" % vm6, DAD_TIMEOUT,
                    lambda: not any("tentative" in line for line in link_local_lines()))
         link_local = link_local_lines()
-        t.check("IPv6: Container/VM has a link-local address", True, len(link_local) == 1)
+        t.check("IPv6: Container/VM has a link-local address", True, len(link_local) == 1,
+                context="\n".join(link_local))
         t.check("IPv6: its link-local address passed duplicate address detection", False,
-                any("dadfailed" in line or "tentative" in line for line in link_local))
+                any("dadfailed" in line or "tentative" in line for line in link_local),
+                context="\n".join(link_local))
         ok, out = exec_ok(vm6, "ping", "-c", "2", "-w", "4", GW6)
-        t.check("IPv6: Container/VM -> LAN peer ping", True, ok)
+        t.check("IPv6: Container/VM -> LAN peer ping", True, ok, context=ping_context(out, vm6))
         r = host("ip", "netns", "exec", NS, "ping", "-c", "2", "-w", "6", VM6_IP, timeout=10)
-        t.check("IPv6: LAN peer -> Container/VM ping", 0, r.returncode)
+        t.check("IPv6: LAN peer -> Container/VM ping", 0, r.returncode, context=ping_context(r.stdout, vm6))
         if t.wait_for_exec(peer6, BOOT_TIMEOUT):
             ok, out = exec_ok(vm6, "ping", "-c", "2", "-w", "4", RUNC6_IP)
-            t.check("IPv6: Container/VM -> plain container ping", True, ok)
+            t.check("IPv6: Container/VM -> plain container ping", True, ok, context=ping_context(out, vm6))
             ok, out = exec_ok(peer6, "ping", "-c", "2", "-w", "4", VM6_IP)
-            t.check("IPv6: plain container -> Container/VM ping", True, ok)
+            t.check("IPv6: plain container -> Container/VM ping", True, ok, context=ping_context(out, vm6))
             check_by_name("IPv6: Container/VM -> plain container, by name", dns6,
                           lambda: exec_ok(vm6, "ping", "-6", "-c", "1", "-w", "4", peer6)[0])
             check_by_name("IPv6: plain container -> Container/VM, by name", dns6,
@@ -435,14 +446,14 @@ if t.check("no gateway: Container/VM starts", 0, r.returncode) and \
         t.skip_check("no gateway: Container/VM has no default route",
                      "the engine gives a plain container on the network a default route too")
     else:
-        t.check("no gateway: Container/VM has no default route", False, "default" in main)
+        t.check("no gateway: Container/VM has no default route", False, "default" in main, context=main)
     t.check("no gateway: RunCVM's DNS route in the 'local' table", True,
-            any(line.split()[:2] == [DNS_IP, "dev"] for line in local.splitlines()))
+            any(line.split()[:2] == [DNS_IP, "dev"] for line in local.splitlines()), context=out)
     if peer_nogw_ready:
         ok, out = exec_ok(vm_nogw, "ping", "-c", "2", "-w", "4", RUNC_NOGW_IP)
-        t.check("no gateway: Container/VM -> plain container ping", True, ok)
+        t.check("no gateway: Container/VM -> plain container ping", True, ok, context=ping_context(out, vm_nogw))
         ok, out = exec_ok(peer_nogw, "ping", "-c", "2", "-w", "4", VM_NOGW_IP)
-        t.check("no gateway: plain container -> Container/VM ping", True, ok)
+        t.check("no gateway: plain container -> Container/VM ping", True, ok, context=ping_context(out, vm_nogw))
         check_by_name("no gateway: Container/VM -> plain container, by name", dns_nogw,
                       lambda: exec_ok(vm_nogw, "ping", "-c", "1", "-w", "4", peer_nogw)[0])
         check_by_name("no gateway: plain container -> Container/VM, by name", dns_nogw,
@@ -563,10 +574,11 @@ for res in t.parallel(run_case, CASES, remove=True):
 
     addrs, main, local = (res["state"].split("---\n") + ["", ""])[:3]
     ifname = {key: dev for key, (dev, _) in vm_addrs(addrs).items()}   # network -> the VM's interface on it
-    t.check("%s: an interface on each network" % label, sorted(networks), sorted(ifname))
+    t.check("%s: an interface on each network" % label, sorted(networks), sorted(ifname), context=res["state"])
 
     m = re.search(r"^default via \S+ dev (\S+)", main, re.M)
-    t.check("%s: default route on the %s network" % (label, gw_key), ifname.get(gw_key), m and m.group(1))
+    t.check("%s: default route on the %s network" % (label, gw_key), ifname.get(gw_key), m and m.group(1),
+            context=res["state"])
 
     # RunCVM's route to its DNS address, in the 'local' table on the default route's interface,
     # only where that is a macvlan interface; never in 'main'.
@@ -577,9 +589,9 @@ for res in t.parallel(run_case, CASES, remove=True):
 
     for key in networks:
         t.check("%s: Container/VM -> plain container on the %s network ping" % (label, key),
-                True, res["vm_to_peer_ip"][key])
+                True, res["vm_to_peer_ip"][key], context=res["state"])
         t.check("%s: plain container on the %s network -> Container/VM ping" % (label, key),
-                True, res["peer_to_vm_ip"][key])
+                True, res["peer_to_vm_ip"][key], context=res["state"])
         check_by_name("%s: Container/VM -> plain container on the %s network, by name" % (label, key),
                       DNS[key], lambda: res["vm_to_peer"][key])
         check_by_name("%s: plain container on the %s network -> Container/VM, by name" % (label, key),

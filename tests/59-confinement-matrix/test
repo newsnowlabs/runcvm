@@ -84,6 +84,21 @@ def profile_kind(profile):
     return "other"
 
 
+def profile_summary(profile):
+    """A few lines that show what PROFILE holds: its default action and rule count, then its last
+    three rules (where profile_kind looks), each with at most eight of its calls."""
+    if not profile:
+        return "profile: %r" % profile
+    rules = profile.get("syscalls") or []
+    lines = ["defaultAction %s, defaultErrnoRet %s, %d rules" % (profile.get("defaultAction"),
+                                                               profile.get("defaultErrnoRet"), len(rules))]
+    for n, rule in enumerate(rules[-3:], max(0, len(rules) - 3)):
+        names = rule.get("names", [])
+        lines.append("rule %d: %s%s %s%s" % (n, rule.get("action"), " (args)" if rule.get("args") else "",
+                                             " ".join(names[:8]), " ..." if len(names) > 8 else ""))
+    return "\n".join(lines)
+
+
 def run(item):
     seccomp, caps, (vname, vopts) = item
     tag = "%s-%s-%s" % (seccomp or "unset", caps or "unset", vname)
@@ -123,7 +138,8 @@ for (seccomp, caps, variant), results in zip(RUNS, t.parallel(run, RUNS, remove=
     t.check("%s: container's init Seccomp mode" % desc, "0" if seccomp == "unconfined" else "2",
             host.get("Seccomp"))
     t.check("%s: container's seccomp profile" % desc,
-            {"": "engine-plus"}.get(seccomp, seccomp).replace("unconfined", "none"), profile_kind(results["profile"]))
+            {"": "engine-plus"}.get(seccomp, seccomp).replace("unconfined", "none"), profile_kind(results["profile"]),
+            context=lambda: profile_summary(results["profile"]))
     t.check("%s: container's init CapEff" % desc, "%016x" % (ENGINE if caps == "engine" else MINIMAL),
             host.get("CapEff"))
     t.check("%s: container's init NoNewPrivs" % desc, "1", host.get("NoNewPrivs"))
