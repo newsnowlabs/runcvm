@@ -4,18 +4,22 @@
 # GitHub Actions runs it (the AWS job in .github/workflows/ci.yml), and so can a maintainer, by hand.
 #
 # It launches spot capacity, choosing where by AWS's spot placement score (how likely a pool is
-# to have capacity and run without interruption) and then by price: the AZs AWS scores highest
-# come first, cheapest within a score, and the rest follow cheapest-first. It repeats the whole
+# to have capacity and run without interruption) and then by cost: the AZs AWS scores highest
+# come first, cheapest within a score, and the rest follow cheapest-first. An offer's cost is its
+# spot price plus its region's price for the root volume (gp3 storage, and IOPS and throughput
+# above gp3's baseline), from the Pricing API. It repeats the whole
 # ordered pass SPOT_PASSES times, since capacity frees up over minutes, and falls back to
 # on-demand only when every spot attempt fails.
 #
 # Usage: launch {scan|launch|wait|teardown|reap}
-#   scan      print the ordered candidates, "score price region az type", best first
+#   scan      print the ordered candidates, "score cost price region az type", best first, where
+#             price is the spot price and cost adds the root volume's price (USD/hour)
 #   launch    launch a host for run $RUN, which builds and installs RunCVM at $REF; print its
 #             id, region and address, and under GitHub Actions set them as step outputs
 #   wait      wait for the host at $IP to finish building and installing RunCVM, then print
 #             its setup log
 #   teardown  terminate run $RUN's host, revoke its SSH rule, and report its run time and cost
+#             (the instance's and the root volume's)
 #   reap      terminate group $GROUP's hosts past their expiry, and revoke its expired SSH rules
 #
 # Every instance, volume and security group it creates is tagged Project=$PROJECT_TAG, which its
@@ -37,7 +41,11 @@
 # expiry, by which reap revokes it.
 #
 # Settings (environment):
-#   TYPES          instance types to consider              (default "c6g.metal c7g.metal")
+#   TYPES          instance types to consider  (default "c6g.metal c7g.metal c6gd.metal c7gd.metal")
+#                  A "d" type (its name ends "d.metal" or "d.metal-<size>") has local NVMe disks
+#                  (instance store), one or more: the host keeps the engines' storage and the
+#                  checkout on them, and its root volume is LOCAL_ROOT_SIZE GB at gp3's baseline
+#                  IOPS and throughput, at no extra charge.
 #   SPOT_PASSES    spot passes over the ordered candidates before on-demand   (default 1)
 #   SPOT_RETRY_DELAY  seconds between spot passes           (default 45)
 #   MIN_SCORE      a placement score below this is treated as unscored (tail) (default 1)
@@ -45,7 +53,11 @@
 #                  the cap and its Pricing API lookup       (default 100)
 #   FALLBACK       with no spot capacity: ondemand, or fail  (default ondemand)
 #   MAX_MINUTES    the host's lifetime, after which it terminates itself      (default 120)
-#   ROOT_IOPS, ROOT_THROUGHPUT  the root volume's (gp3) IOPS and throughput in MiB/s
+#   ROOT_SIZE      the root volume's (gp3) size in GB, for a type without local disks
+#                  (default 100)
+#   LOCAL_ROOT_SIZE  the root volume's size in GB, for a type with local disks  (default 30)
+#   ROOT_IOPS, ROOT_THROUGHPUT  the root volume's (gp3) IOPS and throughput in MiB/s, for a type
+#                  without local disks
 #                  (default 16000 and 1000). gp3's baseline, 3000 and 125, is too slow for the
 #                  tests: while the first run pulls its images, Docker cannot stop containers in
 #                  time.
@@ -56,6 +68,8 @@
 #   PROJECT_TAG    the tag value the IAM policy requires      (default runcvm-ci)
 #   RUN            the run's id                               (default manual-<UTC time>)
 #   REGION         teardown: the run's region, saving a search of every region
+#   PRICE, VOLUME_PRICE  teardown: the instance's and the root volume's prices (USD/hour), as
+#                  launch gives them, for the cost it reports
 #   REPO, REF      the GitHub repository and the ref or commit that the host builds
 #                  (default newsnowlabs/runcvm, main)
 #   PUBKEY         launch: the SSH public key the host accepts for user ubuntu  (required)
@@ -72,13 +86,15 @@
 
 set -o pipefail
 
-TYPES=${TYPES:-c6g.metal c7g.metal}
+TYPES=${TYPES:-c6g.metal c7g.metal c6gd.metal c7gd.metal}
 SPOT_PASSES=${SPOT_PASSES:-1}
 SPOT_RETRY_DELAY=${SPOT_RETRY_DELAY:-45}
 MIN_SCORE=${MIN_SCORE:-1}
 PRICE_CAP_PCT=${PRICE_CAP_PCT:-100}
 FALLBACK=${FALLBACK:-ondemand}
 MAX_MINUTES=${MAX_MINUTES:-120}
+ROOT_SIZE=${ROOT_SIZE:-100}
+LOCAL_ROOT_SIZE=${LOCAL_ROOT_SIZE:-30}
 ROOT_IOPS=${ROOT_IOPS:-16000}
 ROOT_THROUGHPUT=${ROOT_THROUGHPUT:-1000}
 PODMAN=${PODMAN:-none}
@@ -237,6 +253,78 @@ except Exception:
     pass' 2>/dev/null
 }
 
+# Whether an instance type has local NVMe disks (instance store): Graviton's "d" types.
+local_disks() { # type
+  case "$1" in *d.metal|*d.metal-*) return 0 ;; esac
+  return 1
+}
+
+# The root volume's size (GB), IOPS and throughput (MiB/s) for an instance type.
+root_volume() { # type
+  if local_disks "$1"; then echo "$LOCAL_ROOT_SIZE 3000 125"; else echo "$ROOT_SIZE $ROOT_IOPS $ROOT_THROUGHPUT"; fi
+}
+
+# gp3's prices in a region, from the Pricing API: "storage iops throughput", per GB-month, per
+# IOPS-month and per MiB/s-month. Empty on failure.
+gp3_prices() { # region
+  aws pricing get-products --region "$API_REGION" --service-code AmazonEC2 \
+    --filters "Type=TERM_MATCH,Field=regionCode,Value=$1" "Type=TERM_MATCH,Field=volumeApiName,Value=gp3" \
+    --output json 2>/dev/null | python3 -I -c '
+import json, sys
+price = {}
+try:
+    for item in json.load(sys.stdin)["PriceList"]:
+        p = json.loads(item)
+        usage = p["product"]["attributes"].get("usagetype", "")
+        for kind in ("EBS:VolumeUsage.gp3", "EBS:VolumeP-IOPS.gp3", "EBS:VolumeP-Throughput.gp3"):
+            if usage == kind or usage.endswith("-" + kind):
+                term = list(p["terms"]["OnDemand"].values())[0]
+                price[kind] = float(list(term["priceDimensions"].values())[0]["pricePerUnit"]["USD"])
+    # Throughput is priced per GiB/s-month
+    print("%s %s %s" % (price["EBS:VolumeUsage.gp3"], price["EBS:VolumeP-IOPS.gp3"],
+                        price["EBS:VolumeP-Throughput.gp3"] / 1024))
+except Exception:
+    pass' 2>/dev/null
+}
+
+# The price (USD/hour) of a type's root volume, from gp3's prices in its region ("storage iops
+# throughput", as gp3_prices gives them): storage, and IOPS and throughput above gp3's baseline
+# (3000 IOPS, 125 MiB/s), at 730 hours a month. Empty without prices.
+volume_cost() { # type storage iops throughput
+  [ -n "$4" ] || return 0
+  # shellcheck disable=SC2046
+  set -- $(root_volume "$1") "$2" "$3" "$4"
+  awk -v size="$1" -v iops="$2" -v tp="$3" -v ps="$4" -v pi="$5" -v pt="$6" 'BEGIN {
+    i = iops - 3000; if (i < 0) i = 0; t = tp - 125; if (t < 0) t = 0
+    printf "%.4f\n", (size * ps + i * pi + t * pt) / 730 }'
+}
+
+# The price (USD/hour) of a type's root volume in a region; empty on failure.
+volume_price() { # region type
+  # shellcheck disable=SC2046
+  volume_cost "$2" $(gp3_prices "$1")
+}
+
+# Print "region type price" for each "region type" line on stdin, with the type's root volume's
+# price in the region, or "unknown". gp3's prices are looked up once per region, all regions at
+# once, and once more for a region whose lookup failed.
+volume_prices() {
+  local pairs r t d
+  pairs=$(cat)
+  d=$(mktemp -d) || return 0
+  for r in $(awk 'NF { print $1 }' <<<"$pairs" | sort -u); do gp3_prices "$r" >"$d/$r" & done
+  wait
+  for r in $(awk 'NF { print $1 }' <<<"$pairs" | sort -u); do
+    [ -s "$d/$r" ] || gp3_prices "$r" >"$d/$r"
+  done
+  while read -r r t; do
+    [ -n "$t" ] || continue
+    # shellcheck disable=SC2046
+    printf '%s %s %s\n' "$r" "$t" "$(volume_cost "$t" $(cat "$d/$r" 2>/dev/null) | grep . || echo unknown)"
+  done <<<"$pairs"
+  rm -rf "$d"
+}
+
 # Keep "price region az type" offers at or under PRICE_CAP_PCT% of their region/type's on-demand
 # price; an offer whose on-demand price cannot be found is kept. One Pricing lookup per distinct
 # region/type, cached.
@@ -257,15 +345,30 @@ apply_cap() { # offers on stdin
   done < <(printf '%s\n' "$offers")
 }
 
-# Print "score price region az type", best first: AZs scoring at least MIN_SCORE come first by
-# score then price, the rest (unscored, or below MIN_SCORE) follow cheapest-first.
+# Print "cost price region az type" for "price region az type" offers on stdin, where cost is the
+# price plus the price of the type's root volume in the region. A volume whose price is unknown is
+# given the highest known one for its type, so that it is not preferred for lack of a price.
+add_volume_cost() {
+  local offers vols
+  offers=$(cat)
+  vols=$(printf '%s\n' "$offers" | awk 'NF { print $2, $4 }' | sort -u | volume_prices)
+  awk '$3 == "unknown" { printf "launch: no root volume price for %s in %s: using the highest known\n", $2, $1 }' \
+    <<<"$vols" >&2
+  awk 'FNR==NR { if ($3 != "unknown") { v[$1,$2] = $3; if ($3 > max[$2]) max[$2] = $3 } next }
+       NF { vol = (($2,$4) in v) ? v[$2,$4] : max[$4]; printf "%.4f %s\n", $1 + vol, $0 }' \
+    <(printf '%s\n' "$vols") <(printf '%s\n' "$offers")
+}
+
+# Print "score cost price region az type", best first: AZs scoring at least MIN_SCORE come first
+# by score then cost, the rest (unscored, or below MIN_SCORE) follow cheapest-first.
 score_offers() {
   local offers scores
   offers=$(spot_prices)
   [ "${PRICE_CAP_PCT:-100}" -lt 100 ] 2>/dev/null && offers=$(printf '%s\n' "$offers" | apply_cap)
+  offers=$(printf '%s\n' "$offers" | add_volume_cost)
   scores=$(placement_scores)
   awk -v min="$MIN_SCORE" 'FNR==NR { s[$1,$2]=$3; next }
-       { sc = s[$2,$3] + 0; if (sc < min) sc = 0; print sc, $0 }' \
+       NF { sc = s[$3,$4] + 0; if (sc < min) sc = 0; print sc, $0 }' \
     <(printf '%s\n' "$scores") <(printf '%s\n' "$offers") | sort -k1,1nr -k2,2n
 }
 
@@ -336,6 +439,30 @@ chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys
 chmod 600 /home/ubuntu/.ssh/authorized_keys
 trap 'touch /var/log/runcvm-setup.failed' ERR
 set -e
+# An instance type with local NVMe disks (instance store): the engines' storage and the checkout go
+# on them, joined as one RAID 0 device, before anything is installed there. Their contents are lost
+# when the host terminates, as the root volume's are.
+phase local disks
+disks=\$(lsblk -dn -o NAME,MODEL | awk '/Instance Storage/ { print "/dev/" \$1 }')
+if [ -n "\$disks" ]; then
+  set -- \$disks
+  if [ \$# -gt 1 ]; then
+    command -v mdadm >/dev/null || { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y mdadm; }
+    mdadm --create /dev/md0 --run --level=0 --raid-devices=\$# "\$@"
+    dev=/dev/md0
+  else
+    dev=\$1
+  fi
+  mkfs.ext4 -q -E nodiscard -L runcvm-local "\$dev"
+  mkdir -p /mnt/local
+  mount -o noatime "\$dev" /mnt/local
+  for d in /var/lib/docker /var/lib/containerd /var/lib/containers /home/ubuntu/runcvm; do
+    mkdir -p "/mnt/local\$d" "\$d"
+    mount --bind "/mnt/local\$d" "\$d"
+  done
+  chown ubuntu:ubuntu /home/ubuntu/runcvm
+  df -h /mnt/local
+fi
 phase Docker
 curl -fsSL https://get.docker.com | sh
 usermod -aG docker,kvm ubuntu
@@ -384,7 +511,8 @@ EOF
 # region, and 1 otherwise.
 attempt() { # market region az type price score
   local market=$1 region=$2 az=$3 type=$4 price=$5 score=$6 subnet out id state start expires
-  local market_opt=()
+  local market_opt=() size iops throughput
+  read -r size iops throughput < <(root_volume "$type")
   prepare "$region" || { logrec market="$market" region="$region" az="$az" type="$type" score="$score" outcome=prepare-failed; return 2; }
   subnet=$(aws --region "$region" ec2 describe-subnets \
     --filters Name=vpc-id,Values="${VPC[$region]}" Name=availability-zone,Values="$az" Name=default-for-az,Values=true \
@@ -394,7 +522,7 @@ attempt() { # market region az type price score
   expires=$(( $(date +%s) + MAX_MINUTES * 60 ))
   out=$(aws --region "$region" ec2 run-instances --image-id "${AMI[$region]}" --instance-type "$type" \
     --network-interfaces "DeviceIndex=0,SubnetId=$subnet,Groups=${SG[$region]},AssociatePublicIpAddress=true" \
-    --block-device-mappings "[{\"DeviceName\":\"/dev/sda1\",\"Ebs\":{\"VolumeSize\":100,\"VolumeType\":\"gp3\",\"Iops\":$ROOT_IOPS,\"Throughput\":$ROOT_THROUGHPUT,\"DeleteOnTermination\":true}}]" \
+    --block-device-mappings "[{\"DeviceName\":\"/dev/sda1\",\"Ebs\":{\"VolumeSize\":$size,\"VolumeType\":\"gp3\",\"Iops\":$iops,\"Throughput\":$throughput,\"DeleteOnTermination\":true}}]" \
     "${market_opt[@]}" --instance-initiated-shutdown-behavior terminate --user-data "file://$UD" \
     --tag-specifications \
       "ResourceType=instance,Tags=[{Key=Project,Value=$PROJECT_TAG},{Key=Group,Value=$GROUP},{Key=Name,Value=$NAME-$GROUP},{Key=Run,Value=$RUN},{Key=Expires,Value=$expires}]" \
@@ -444,9 +572,9 @@ attempt() { # market region az type price score
 
 # Try each candidate in turn, skipping regions that an attempt has ruled out. The candidates are
 # read from file descriptor 3, leaving stdin to the commands an attempt runs.
-try_offers() { # market, then "score price region az type" lines on fd 3
-  local market=$1 score price region az type
-  while read -r -u 3 score price region az type; do
+try_offers() { # market, then "score cost price region az type" lines on fd 3
+  local market=$1 score _cost price region az type
+  while read -r -u 3 score _cost price region az type; do
     [ -n "$region" ] && [ -z "${SKIPPED[$region]:-}" ] || continue
     attempt "$market" "$region" "$az" "$type" "$([ "$market" = spot ] && echo "$price" || echo ondemand)" "$score"
     case $? in
@@ -481,9 +609,10 @@ do_launch() {
   if [ "$launched" = 0 ]; then
     logrec outcome=spot-exhausted detail="passes $SPOT_PASSES"
     SKIPPED=()   # a region's spot limits do not rule out its on-demand capacity
-    # On-demand fallback: cheapest-first by spot price as a proxy (placement scores and the price
-    # cap concern spot, not on-demand), with score 0.
-    if [ "$FALLBACK" = ondemand ] && try_offers ondemand 3< <(spot_prices | awk '{print 0, $0}'); then
+    # On-demand fallback: cheapest-first by spot price plus volume price, as a proxy (placement
+    # scores and the price cap concern spot, not on-demand), with score 0.
+    if [ "$FALLBACK" = ondemand ] &&
+       try_offers ondemand 3< <(spot_prices | add_volume_cost | sort -k1,1n | awk '{print 0, $0}'); then
       launched=1
     else
       logrec outcome=no-capacity detail="fallback $FALLBACK"
@@ -498,9 +627,12 @@ do_launch() {
     L_PRICE=$(ondemand_price "$L_REGION" "$L_TYPE")
     L_PRICE=${L_PRICE:-unknown}
   fi
-  echo "Launched $L_ID in $L_REGION: $L_TYPE, $L_MARKET at $L_PRICE USD/hour (score $L_SCORE), address $L_IP"
+  L_VOLUME_PRICE=$(volume_price "$L_REGION" "$L_TYPE")
+  L_VOLUME_PRICE=${L_VOLUME_PRICE:-unknown}
+  echo "Launched $L_ID in $L_REGION: $L_TYPE, $L_MARKET at $L_PRICE USD/hour, root volume at $L_VOLUME_PRICE USD/hour (score $L_SCORE), address $L_IP"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    printf '%s\n' "id=$L_ID" "region=$L_REGION" "type=$L_TYPE" "market=$L_MARKET" "price=$L_PRICE" "ip=$L_IP" >>"$GITHUB_OUTPUT"
+    printf '%s\n' "id=$L_ID" "region=$L_REGION" "type=$L_TYPE" "market=$L_MARKET" "price=$L_PRICE" \
+      "volume_price=$L_VOLUME_PRICE" "ip=$L_IP" >>"$GITHUB_OUTPUT"
   fi
 }
 
@@ -534,8 +666,8 @@ do_wait() {
 }
 
 # Terminates the run's instances, and reports how long they ran, from launch to termination, and,
-# given PRICE (USD/hour), about what that cost; under GitHub Actions, also as the step output
-# 'usage'.
+# given PRICE and VOLUME_PRICE (USD/hour), about what that cost, the instance's and the root
+# volume's; under GitHub Actions, also as the step output 'usage'.
 do_teardown() {
   local r rows ids sg found=0 now id t start secs=0 usage
   [ -n "${REGION:-}" ] && REGIONS=$REGION
@@ -561,9 +693,13 @@ do_teardown() {
   done
   [ "$found" = 1 ] || echo "No running instance for run $RUN"
   [ "$secs" -gt 0 ] || return 0
-  usage=$(awk -v s="$secs" -v p="${PRICE:-}" 'BEGIN {
+  usage=$(awk -v s="$secs" -v p="${PRICE:-}" -v v="${VOLUME_PRICE:-}" 'BEGIN {
     printf "ran %d h %02d min, from launch to termination", s / 3600, s % 3600 / 60
-    if (p ~ /^[0-9.]+$/) printf ", about %.2f USD", s / 3600 * p
+    h = s / 3600
+    if (p ~ /^[0-9.]+$/ && v ~ /^[0-9.]+$/)
+      printf ", about %.2f USD (instance %.2f, root volume %.2f)", h * (p + v), h * p, h * v
+    else if (p ~ /^[0-9.]+$/)
+      printf ", about %.2f USD for the instance (root volume not known)", h * p
   }')
   echo "Host $usage"
   [ -n "${GITHUB_OUTPUT:-}" ] && echo "usage=$usage" >>"$GITHUB_OUTPUT"
