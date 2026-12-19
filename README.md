@@ -250,7 +250,8 @@ RunCVM comes packaged with all binaries and libraries it needs to run (including
 RunCVM's CI runs the integration tests with KVM on hosts running Ubuntu 24.04 LTS (Noble Numbat), with Docker's own packages (Docker Engine), at the versions in [`tests/engines/docker/versions`](tests/engines/docker/versions):
 
 - The newest release: the tests that each pull request selects (by default the core tier), and every tier nightly.
-- The newest release of each earlier major version from 26, and Ubuntu's `docker.io` package, on x86-64: a small set of tests (networking, DNS, `docker exec` and lifecycle) on each pull request, and the core tier nightly. The label `ci:docker:all` runs the pull request's whole tier under each.
+- The newest release of each earlier major version from 26, on x86-64: a small set of tests (networking, DNS, `docker exec` and lifecycle) on each pull request, and the core tier nightly. The label `ci:docker:all` runs the pull request's whole tier under each.
+- Ubuntu's `docker.io` package, on x86-64: the core tier nightly, and the pull request's whole tier with the label `ci:docker:all`.
 
 The hosts:
 
