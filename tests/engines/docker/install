@@ -20,7 +20,7 @@ VERSIONS="$DIR/versions"
 # Prints the repository's newest package version of package $1 at version $2, e.g. for docker-ce
 # and 28.5.2, 5:28.5.2-1~ubuntu.24.04~noble.
 package() {
-  apt-cache madison "$1" | awk -v v="$2" '{ p = $3; sub(/^[0-9]+:/, "", p); split(p, a, "-"); if (a[1] == v) { print $3; exit } }'
+  apt-cache madison "$1" | awk -v v="$2" '{ p = $3; sub(/^[0-9]+:/, "", p); split(p, a, "-"); if (a[1] == v && !found) { print $3; found = 1 } }'
 }
 
 # Removes those of the packages given that are installed. apt-get remove removes nothing if it does
