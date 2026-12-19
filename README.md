@@ -564,7 +564,8 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
    - Networking
       - [+] The default bridge network is supported
       - [+] Custom/user-defined networks specified using `--network` are supported, including Docker DNS resolution of container names and respect for custom network MTU
-      - [+] Multiple network interfaces - when attached via `docker run --network`, or via `docker network connect` to a container that is not running (created but not yet started, or stopped) - are supported (including `scope=overlay` networks and those with multiple subnets); likewise, `docker network disconnect` on a container that is not running takes effect when it next starts
+      - [+] Multiple network interfaces - when attached via `docker run --network`, or via `docker network connect` to a container that is not running (created but not yet started, or stopped) - are supported (including `scope=overlay` networks, and networks on different subnets); likewise, `docker network disconnect` on a container that is not running takes effect when it next starts
+      - [-] The VM takes one IPv4 address, and one global IPv6 address, from each container interface. On a network with more than one IPv4 subnet, the container interface has an address in each, but the VM has only the first, and the others are unreachable. Podman can create such a network (`podman network create --subnet <A> --subnet <B>`); Docker's bridge driver cannot
       - [+] `macvlan` networks are supported, in `bridge` mode (the default) and `passthru` mode, giving the Container/VM its own MAC address on the physical LAN; see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
       - [-] `ipvlan` networks are not supported: the Container/VM is rejected when it starts (ipvlan has no MAC of its own and the kernel does not allow it as a bridge port); see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
       - [+] `--publish` (or `-p`) is supported
@@ -1233,7 +1234,9 @@ Selects a QEMU guest VGA adaptor: `none`, `virtio`, `std`, `cirrus`. Can be used
 
 With `--env=RUNCVM_DISPLAY_MODE=vnc`, overrides the VNC display number (and hence `<guestport>`).
 
-With `--env=RUNCVM_DISPLAY_MODE=headless`, specifies also that a VNC server should also be launched with the given display number.
+`<display>` is a decimal number from 0 to 59635. RunCVM does not start a Container/VM with another value.
+
+With `--env=RUNCVM_DISPLAY_MODE=headless`, a VNC server starts on the given display number only if [`RUNCVM_QEMU_VGA`](#runcvm_qemu_vga) is also set, to a VGA device (`std` or `virtio`, or on x86-64 `cirrus`): QEMU serves VNC only with a VGA device, and in headless mode there is none by default.
 
 ### RUNCVM_QEMU_DISPLAY
 
@@ -1791,6 +1794,11 @@ Each test is a directory under `tests/` containing an executable `test` file, in
 Each `docker exec`, and each `docker run` not detached, that a test runs through the helpers (or through `docker` in a bash test) has a deadline, `RUNCVM_TEST_EXEC_TIMEOUT` (default 60 seconds, or 300 with `--accel tcg`), after which it fails with exit status 124, so that a hung command fails its check instead of holding the test until its time limit.
 
 Helpers for tests are in `tests/framework.sh` (bash) and `tests/framework.py` (Python), with the same names: unique per-run names (`unique`), labels that let the runner remove leftovers (`labels`), options for RunCVM Container/VMs (`vm_opts`), recorded checks (`check`, `check_cmd`, `expect_exit`), parameters (`param`), polling with deadlines (`wait_for`, `wait_for_exec`), results volumes (`volume_create`, `volume_read`), the location of RunCVM's scripts in a clone or the installed package (`scripts_dir`, `source_tree`), `skip` and `finish`. The Python helper `dns_server` starts a plain container that serves DNS with the RunCVM package's `dnsmasq`, for tests that need a DNS server of their own.
+
+When a test fails, the helpers log what can explain the failure:
+- `wait_for`, when it times out, logs the end of the last attempt's output.
+- At exit, a failed test logs the state and the last 20 lines of the logs of its containers. In Python, the framework keeps these when it removes each container, and logs them only for the containers that the failed checks name (by the name given to `unique`), or for all of them if no check names one. In bash, the containers are those that `nodes` names.
+- In Python, `check` takes `context`: text, or a function that returns it (e.g. a command's output). If the check fails, the framework logs its last lines.
 
 `--accel kvm|auto|tcg` (or `RUNCVM_TEST_ACCEL`) selects QEMU acceleration for the tests' RunCVM Container/VMs, which tests pass on as `RUNCVM_QEMU_ACCEL` using the `vm_opts` helper (where the RunCVM version under test supports it). With `--accel tcg`, real RunCVM Container/VMs run under software emulation where KVM is unavailable: slow, but it exercises RunCVM itself; tests that require `kvm` are skipped.
 

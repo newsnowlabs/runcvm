@@ -167,7 +167,8 @@ def check_interfaces(label, name, networks):
     t.check("%s: one interface per network" % label, len(networks), len(ifs))
     for k in networks:
         ip = docker_addr(name, net[k])
-        t.check("%s: network %s: Docker's address is the VM's" % (label, k), True, ip in ifs)
+        t.check("%s: network %s: Docker's address is the VM's" % (label, k), True, ip in ifs,
+                "Docker's address %r; the VM's addresses: %s" % (ip, ifs))
         t.check("%s: network %s: MTU" % (label, k), MTU[k], ifs.get(ip, ("", ""))[1])
     return ifs
 
@@ -176,28 +177,35 @@ def default_via(name, family="-4"):
     return ex(name, "sh", "-c", "ip %s route show default | awk '{print $3}' | head -n 1" % family)
 
 
+def routes(name, family="-4"):
+    """The VM's routes, as context for a failed check."""
+    return lambda: ex(name, "ip", family, "route")
+
+
 # Interfaces, addresses and default routes.
 ifs1 = check_interfaces("vm1", vm1, "abc")
 t.check("vm1: fixed address on network a", FIXED_IP, docker_addr(vm1, net["a"]))
-t.check("vm1: IPv4 default route via network c's gateway", docker_addr(vm1, net["c"], "Gateway"), default_via(vm1))
+t.check("vm1: IPv4 default route via network c's gateway", docker_addr(vm1, net["c"], "Gateway"), default_via(vm1),
+        routes(vm1))
 check_interfaces("vm2", vm2, "ab")
 t.check("vm2: IPv4 default route via network a's gateway (b is internal)",
-        docker_addr(vm2, net["a"], "Gateway"), default_via(vm2))
+        docker_addr(vm2, net["a"], "Gateway"), default_via(vm2), routes(vm2))
 check_interfaces("vm3", vm3, "ac")
 t.check("vm3: IPv4 default route via network a's gateway (gw-priority 20)",
-        docker_addr(vm3, net["a"], "Gateway"), default_via(vm3))
+        docker_addr(vm3, net["a"], "Gateway"), default_via(vm3), routes(vm3))
 check_interfaces("vm4", vm4, "ac")
 for v in TWIN_NETWORKS:
     label = v.rsplit("-", 1)[-1]
     expected = default_via(twin[v])
     t.check("%s: its runc twin has an IPv4 default gateway" % label, True, bool(expected))
-    t.check("%s: IPv4 default gateway is its runc twin's (%s)" % (label, expected), expected, default_via(v))
+    t.check("%s: IPv4 default gateway is its runc twin's (%s)" % (label, expected), expected, default_via(v),
+            routes(v))
 if IPV6:
     t.check("vm1: IPv6 address on network c", docker_addr(vm1, net["c"], "GlobalIPv6Address"),
             ex(vm1, "sh", "-c", "ip -6 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1"))
     gw6 = docker_addr(vm1, net["c"], "IPv6Gateway")
     t.check("vm1: Docker gives network c an IPv6 gateway", True, bool(gw6))
-    t.check("vm1: IPv6 default route via network c's gateway", gw6, default_via(vm1, "-6"))
+    t.check("vm1: IPv6 default route via network c's gateway", gw6, default_via(vm1, "-6"), routes(vm1, "-6"))
     t.check("vm1: reaches network c's peer over IPv6", peer["c"],
             ex(vm1, "nc", "-w", "5", docker_addr(peer["c"], net["c"], "GlobalIPv6Address"), "80"))
 else:
@@ -208,29 +216,38 @@ else:
 # The VM and each peer, in both directions.
 for k in "abc":
     t.check("vm1 reaches network %s's peer by name" % k, peer[k], ex(vm1, "nc", "-w", "5", peer[k], "80"))
-    t.check("network %s's peer sees vm1's own address" % k, True,
-            seen(docker_addr(vm1, net[k]), ex(peer[k], "cat", "/tmp/conns")))
+    address, conns = docker_addr(vm1, net[k]), ex(peer[k], "cat", "/tmp/conns")
+    t.check("network %s's peer sees vm1's own address" % k, True, seen(address, conns),
+            "vm1's address %r; the peer's connection log:\n%s" % (address, conns))
     t.check("network %s's peer reaches vm1 by name" % k, vm1, ex(peer[k], "nc", "-w", "5", vm1, "80"))
 t.check("network b's peer reaches vm1 by its alias", vm1, ex(peer["b"], "nc", "-w", "5", ALIAS, "80"))
 
 
 def transfer_ok(src, dst, ip):
-    """Whether 4 MB fetched by 'dst' from 'src' at 'ip' arrives intact."""
+    """Whether 4 MB fetched by 'dst' from 'src' at 'ip' arrives intact, and the checksums compared
+    (an empty transfer's is d41d8cd98f00b204e9800998ecf8427e)."""
     got = ex(dst, "sh", "-c", "nc -w 10 %s 81 | md5sum | cut -d' ' -f1" % ip)
-    return bool(got) and got == ex(src, "cat", "/tmp/data.md5")
+    sent = ex(src, "cat", "/tmp/data.md5") if got else ""
+    return bool(got) and got == sent, "checksum received %r, sent %r" % (got, sent)
+
+
+def pinged(name, *args):
+    """Whether ping showed no loss, and its output."""
+    out = ex(name, "ping", *args)
+    return " 0% packet loss" in out, out
 
 
 # Between the VMs, and VM-to-peer, on each network's MTU.
 vm2_b, vm2_a = docker_addr(vm2, net["b"]), docker_addr(vm2, net["a"])
 t.check("vm1 to vm2: 8900-byte ping across network b (MTU 9000)", True,
-        " 0% packet loss" in ex(vm1, "ping", "-c", "3", "-s", "8900", "-W", "5", vm2_b))
+        *pinged(vm1, "-c", "3", "-s", "8900", "-W", "5", vm2_b))
 t.check("vm1 to vm2: 1372-byte ping across network a (MTU 1400)", True,
-        " 0% packet loss" in ex(vm1, "ping", "-c", "3", "-s", "1372", "-W", "5", vm2_a))
-t.check("vm1 from vm2: 4 MB intact across network b", True, transfer_ok(vm2, vm1, vm2_b))
-t.check("vm1 from vm2: 4 MB intact across network a", True, transfer_ok(vm2, vm1, vm2_a))
-t.check("vm2 from vm1: 4 MB intact across network b", True, transfer_ok(vm1, vm2, docker_addr(vm1, net["b"])))
-t.check("vm2 from vm1: 4 MB intact across network a", True, transfer_ok(vm1, vm2, docker_addr(vm1, net["a"])))
-t.check("vm3 from vm1: 4 MB intact across network c", True, transfer_ok(vm1, vm3, docker_addr(vm1, net["c"])))
+        *pinged(vm1, "-c", "3", "-s", "1372", "-W", "5", vm2_a))
+t.check("vm1 from vm2: 4 MB intact across network b", True, *transfer_ok(vm2, vm1, vm2_b))
+t.check("vm1 from vm2: 4 MB intact across network a", True, *transfer_ok(vm2, vm1, vm2_a))
+t.check("vm2 from vm1: 4 MB intact across network b", True, *transfer_ok(vm1, vm2, docker_addr(vm1, net["b"])))
+t.check("vm2 from vm1: 4 MB intact across network a", True, *transfer_ok(vm1, vm2, docker_addr(vm1, net["a"])))
+t.check("vm3 from vm1: 4 MB intact across network c", True, *transfer_ok(vm1, vm3, docker_addr(vm1, net["c"])))
 
 # Between the VMs, by name and alias, each seeing the other's own address.
 # Two VMs sharing two networks may connect over either, so the source seen may be its address on
@@ -239,8 +256,9 @@ for src, dst, shared in ((vm1, vm2, "ab"), (vm2, vm1, "ab"), (vm1, vm3, "ac"), (
     s_label, d_label = src.rsplit("-", 1)[-1], dst.rsplit("-", 1)[-1]
     t.check("%s reaches %s by name" % (s_label, d_label), dst, ex(src, "nc", "-w", "5", dst, "80"))
     conns = ex(dst, "cat", "/tmp/conns")
-    t.check("%s sees %s's own address" % (d_label, s_label), True,
-            any(seen(docker_addr(src, net[k]), conns) for k in shared))
+    addresses = [docker_addr(src, net[k]) for k in shared]
+    t.check("%s sees %s's own address" % (d_label, s_label), True, any(seen(a, conns) for a in addresses),
+            "%s's addresses %s; %s's connection log:\n%s" % (s_label, addresses, d_label, conns))
 t.check("vm2 reaches vm1 by its alias", vm1, ex(vm2, "nc", "-w", "5", ALIAS, "80"))
 
 # vm2's --dns server is on network b, which does not hold vm2's default route: Docker's DNS reaches
@@ -249,9 +267,9 @@ t.check("vm2 resolves a name through its --dns server on network b", t.DNS_TEST_
         (ex(vm2, "getent", "hosts", t.DNS_TEST_NAME).split() or [""])[0])
 for k in "abc":
     t.check("vm1 from network %s's peer: 4 MB intact" % k, True,
-            transfer_ok(peer[k], vm1, docker_addr(peer[k], net[k])))
+            *transfer_ok(peer[k], vm1, docker_addr(peer[k], net[k])))
     t.check("network %s's peer from vm1: 4 MB intact" % k, True,
-            transfer_ok(vm1, peer[k], docker_addr(vm1, net[k])))
+            *transfer_ok(vm1, peer[k], docker_addr(vm1, net[k])))
 
 # A port published from the VM.
 port = t.docker("port", vm1, "80/tcp").stdout.strip().rsplit(":", 1)[-1]

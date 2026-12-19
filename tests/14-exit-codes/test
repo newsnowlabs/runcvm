@@ -89,10 +89,10 @@ for (init, (name, opts, command, expected)), r in zip(RUNS, results):
         t.log("output:\n%s" % r.stdout)
     if name == "vm-init-failure":
         t.check("%s, %s: output reports the failure" % (name, "--init" if init else "no --init"),
-                True, VM_INIT_FAILED in r.stdout)
+                True, VM_INIT_FAILED in r.stdout, context=r.stdout)
     if name == "kernel-panic":
         t.check("%s, %s: output reports the panic" % (name, "--init" if init else "no --init"),
-                True, KERNEL_PANICKED in r.stdout)
+                True, KERNEL_PANICKED in r.stdout, context=r.stdout)
 
 # /proc/consoles lists each console, with flag C on /dev/console's entry
 r = t.docker("run", "--rm", "--name", t.unique("consoles"), *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
@@ -100,8 +100,8 @@ r = t.docker("run", "--rm", "--name", t.unique("consoles"), *t.labels(), "--runt
 consoles = {f[0]: f for f in (line.split() for line in r.stdout.splitlines()) if f}
 preferred = [name for name, f in consoles.items() if "C" in "".join(f[1:])]
 t.check("/dev/console is the kernel's own choice", ["ttyAMA0" if platform.machine() == "aarch64" else "tty0"],
-        preferred)
-t.check("the kernel log console is enabled", True, "hvc1" in consoles)
+        preferred, context=r.stdout)
+t.check("the kernel log console is enabled", True, "hvc1" in consoles, context=r.stdout)
 
 # With RUNCVM_KERNEL_DEBUG=1, headless: hvc0 alone, /dev/console, showing the kernel's messages
 r = t.docker("run", "--rm", "--name", t.unique("consoles-debug"), *t.labels(), "--runtime=" + t.RUNTIME,
@@ -109,7 +109,8 @@ r = t.docker("run", "--rm", "--name", t.unique("consoles-debug"), *t.labels(), "
              "/proc/consoles")
 consoles = {f[0]: f for f in (line.split() for line in r.stdout.splitlines()) if f and f[0].startswith(("hvc", "tty"))}
 preferred = [name for name, f in consoles.items() if "C" in "".join(f[1:])]
-t.check("RUNCVM_KERNEL_DEBUG=1: /dev/console is the user's console", ["hvc0"], preferred)
-t.check("RUNCVM_KERNEL_DEBUG=1: the output shows the kernel's panic", True, "Attempted to kill init!" in r.stdout)
+t.check("RUNCVM_KERNEL_DEBUG=1: /dev/console is the user's console", ["hvc0"], preferred, context=r.stdout)
+t.check("RUNCVM_KERNEL_DEBUG=1: the output shows the kernel's panic", True, "Attempted to kill init!" in r.stdout,
+        context=r.stdout)
 
 t.finish()

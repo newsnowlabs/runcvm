@@ -73,7 +73,10 @@ expect_failure() {
   NAMES+=("$name")
   if out=$(launch "$name" "$@"); then rc=0; else rc=$?; fi
   check "$label: Container/VM creation fails" "fail" "$([ "$rc" -ne 0 ] && echo fail || echo started)" || true
-  check_cmd "$label: error mentions $pattern" grep -q "$pattern" <<<"$out" || true
+  if ! check_cmd "$label: error mentions $pattern" grep -q "$pattern" <<<"$out"; then
+    log "docker run output (last 20 lines):"
+    printf '%s\n' "$out" | tail -n 20 | cut -c1-300 | sed 's/^/>   | /'
+  fi
   docker rm -f "$name" >/dev/null 2>&1 || true
 }
 
@@ -82,7 +85,7 @@ expect_failure() {
 # memory limit of MEM Mb
 expect_running() {
   local label="$1" accel="$2" warn="$3" tb="$4" mem="$5"; shift 5
-  local name out rc limit
+  local name out rc limit errors_before=$ERRORS logged=0
   name=$(unique "accel-$label")
   NAMES+=("$name")
   if out=$(launch "$name" "$@"); then rc=0; else rc=$?; fi
@@ -96,9 +99,13 @@ expect_running() {
     log "State of '$name': $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} oomkilled={{.State.OOMKilled}} error={{.State.Error}}' "$name" 2>&1)"
     log "Console output of '$name' (last 60 lines):"
     docker logs "$name" 2>&1 | tail -n 60 | sed 's/^/    /'
+    logged=1
   fi
 
-  check "$label: QEMU acceleration in use" "$accel" "$(accel_in_use "$name")" || true
+  if ! check "$label: QEMU acceleration in use" "$accel" "$(accel_in_use "$name")"; then
+    log "QEMU's command line in '$name':"
+    docker top "$name" -eo pid,args 2>&1 | grep -e qemu-system -e PID | cut -c1-300 | sed 's/^/>   | /' || true
+  fi
   if [ "$accel" = "tcg" ]; then
     check "$label: translation cache size (tb-size)" "$tb" "$(tb_size_in_use "$name")" || true
   fi
@@ -115,6 +122,11 @@ expect_running() {
     check_cmd "$label: fallback warning logged" grep -q "$WARNING" <<<"$(docker logs "$name" 2>&1)" || true
   else
     check "$label: no fallback warning" "0" "$(docker logs "$name" 2>&1 | grep -c "$WARNING" || true)" || true
+  fi
+  # The Container/VM is removed below, so the framework cannot log its logs at exit.
+  if [ "$ERRORS" -gt "$errors_before" ] && [ "$logged" = 0 ]; then
+    log "Logs of '$name' (last 20 lines):"
+    docker logs --tail 20 "$name" 2>&1 | cut -c1-300 | sed 's/^/>   | /' || true
   fi
   docker rm -f "$name" >/dev/null 2>&1 || true
 }

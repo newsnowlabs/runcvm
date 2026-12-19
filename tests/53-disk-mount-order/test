@@ -236,19 +236,23 @@ for ((name, disks, opts, expected), (init, fstab)), r in zip(LAYERED_RUNS, t.par
         if len(fields) == 4:
             probed[fields[0]] = (fields[1], fields[2], fields[3])
     disk_devices = [probed[p][0] for p in probed if p.startswith("/.runcvm/disks/")]
+    ok = True
     for path, where in expected.items():
         dev, fstype, marker = probed.get(path, (None, None, None))
         if where == "tmpfs":
-            t.check("%s: %s is the tmpfs mount" % (name, path), "tmpfs", fstype)
+            ok &= t.check("%s: %s is the tmpfs mount" % (name, path), "tmpfs", fstype)
         elif where == "root":
-            t.check("%s: %s is the whole-root disk" % (name, path), "ext2/ext3", fstype)
+            ok &= t.check("%s: %s is the whole-root disk" % (name, path), "ext2/ext3", fstype)
         elif where in ("volume", "bind"):
             kind = "volume" if where == "volume" else "bind mount"
-            t.check("%s: %s is the %s, not on a disk" % (name, path, kind), True,
-                    marker == where and fstype != "tmpfs" and dev not in disk_devices)
+            ok &= t.check("%s: %s is the %s, not on a disk" % (name, path, kind), True,
+                          marker == where and fstype != "tmpfs" and dev not in disk_devices)
         else:
             disk = probed.get("/.runcvm/disks/%d" % where, (None, None, None))[0]
-            t.check("%s: %s is on disk %d" % (name, path, where), True, disk is not None and dev == disk)
+            ok &= t.check("%s: %s is on disk %d" % (name, path, where), True, disk is not None and dev == disk)
+    if not ok:
+        # Each line: path, device number, filesystem type, marker ('volume', 'bind' or '-').
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 # --- Population ---------------------------------------------------------------------------------
 
@@ -274,10 +278,12 @@ for (name, disks, outer), r in zip(POPULATED, t.parallel(
         t.log("output:\n%s" % r.stdout)
         continue
     v = values(r)
-    t.check("%s: outer disk's directory for /usr/share/apk is empty" % name, "", v.get("entries", "?").strip())
-    t.check("%s: and has the image's directory's mode" % name, "755", v.get("mode"))
-    t.check("%s: /usr/share/apk/keys, on the inner disk, holds the image's keys" % name, True,
-            v.get("keys", "0").strip() not in ("", "0"))
+    ok = t.check("%s: outer disk's directory for /usr/share/apk is empty" % name, "", v.get("entries", "?").strip())
+    ok &= t.check("%s: and has the image's directory's mode" % name, "755", v.get("mode"))
+    ok &= t.check("%s: /usr/share/apk/keys, on the inner disk, holds the image's keys" % name, True,
+                  v.get("keys", "0").strip() not in ("", "0"))
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 # The exclusion matrix: a disk at /usr/share, of each filesystem and layout, with a volume, a
 # bind-mounted directory and file, a tmpfs mount and another disk below it. Prints, for what the disk
@@ -313,16 +319,20 @@ for (fs, layout), r in zip(MATRIX, t.parallel(run_matrix, MATRIX)):
         t.log("output:\n%s" % r.stdout)
         continue
     v = values(r)
+    ok = True
     for e, what in (("vol", "volume"), ("bdir", "bind-mounted directory"), ("tmp", "tmpfs mount"),
                     ("apk", "other disk's destination")):
-        t.check("%s: disk holds an empty directory at the %s" % (name, what), "dir:0", v.get(e))
-    t.check("%s: disk holds an empty file at the bind-mounted file" % name, "file:0", v.get("bfile"))
-    t.check("%s: disk holds the image's other files" % name, "copied", v.get("script"))
-    t.check("%s: VM: the volume" % name, ".vol", v.get("vm_vol"))
-    t.check("%s: VM: the bind-mounted directory" % name, "1", v.get("vm_bdir"))
-    t.check("%s: VM: the bind-mounted file" % name, "1", v.get("vm_bfile"))
-    t.check("%s: VM: the tmpfs mount" % name, "tmpfs", v.get("vm_tmp"))
-    t.check("%s: VM: the other disk holds the image's keys" % name, True, v.get("vm_keys", "0") not in ("", "0"))
+        ok &= t.check("%s: disk holds an empty directory at the %s" % (name, what), "dir:0", v.get(e))
+    ok &= t.check("%s: disk holds an empty file at the bind-mounted file" % name, "file:0", v.get("bfile"))
+    ok &= t.check("%s: disk holds the image's other files" % name, "copied", v.get("script"))
+    ok &= t.check("%s: VM: the volume" % name, ".vol", v.get("vm_vol"))
+    ok &= t.check("%s: VM: the bind-mounted directory" % name, "1", v.get("vm_bdir"))
+    ok &= t.check("%s: VM: the bind-mounted file" % name, "1", v.get("vm_bfile"))
+    ok &= t.check("%s: VM: the tmpfs mount" % name, "tmpfs", v.get("vm_tmp"))
+    ok &= t.check("%s: VM: the other disk holds the image's keys" % name, True,
+                  v.get("vm_keys", "0") not in ("", "0"))
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 # A disk at a volume's destination, with another volume below it on the same host filesystem.
 SEEDED_PROBE = UNDER + 'echo "entries=$(ls -A /tmp/under | tr "\\n" " ")"; echo "b=$(ls -A /tmp/under/b | wc -l)"; ' \
@@ -345,9 +355,12 @@ for fs, r in zip(SEEDED, t.parallel(run_seeded, SEEDED)):
         t.log("output:\n%s" % r.stdout)
         continue
     v = values(r)
-    t.check("%s: disk holds the first volume's files" % name, ["a.txt", "b"], sorted(v.get("entries", "").split()))
-    t.check("%s: and an empty directory for the second" % name, "0", v.get("b"))
-    t.check("%s: VM: the second volume" % name, ".vol", v.get("vm_b"))
+    ok = t.check("%s: disk holds the first volume's files" % name, ["a.txt", "b"],
+                 sorted(v.get("entries", "").split()))
+    ok &= t.check("%s: and an empty directory for the second" % name, "0", v.get("b"))
+    ok &= t.check("%s: VM: the second volume" % name, ".vol", v.get("vm_b"))
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 # A disk at /etc.
 ETC_PROBE = (UNDER + '[ "$(cat /etc/hostname)" = h53 ] && echo hostname=ok; grep -q h53 /etc/hosts && echo hosts=ok; '
@@ -363,11 +376,14 @@ for fs, r in zip(ETC, t.parallel(lambda fs: vm("etc-" + fs, "/disks/a,/etc,%s,%s
         t.log("output:\n%s" % r.stdout)
         continue
     v = values(r)
+    ok = True
     for key in ("hostname", "hosts", "resolv", "passwd"):
-        t.check("%s: %s" % (name, {"passwd": "disk holds the image's /etc/passwd"}.get(key, "Docker's /etc/" + key)),
-                "ok", v.get(key))
+        what = {"passwd": "disk holds the image's /etc/passwd"}.get(key, "Docker's /etc/" + key)
+        ok &= t.check("%s: %s" % (name, what), "ok", v.get(key))
     for f in ("hostname", "hosts", "resolv.conf"):
-        t.check("%s: disk holds an empty file at /etc/%s" % (name, f), "0", v.get("disk_" + f))
+        ok &= t.check("%s: disk holds an empty file at /etc/%s" % (name, f), "0", v.get("disk_" + f))
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 # --- Encoding -----------------------------------------------------------------------------------
 
@@ -404,10 +420,13 @@ for (name, disks, parent, under), r in zip(ENCODING, t.parallel(run_encoding, EN
         t.log("output:\n%s" % r.stdout)
         continue
     lines = [line for line in r.stdout.replace("\r", "").splitlines() if line.startswith(("ok", "bad"))]
+    ok = True
     for p, line in zip(ODD, lines + [""] * len(ODD)):
-        t.check("%s: volume at %r mounted%s" % (name, p, ", with a placeholder on the disk" if under != "-" else ""),
-                "ok", line)
-    t.check("%s: tmpfs mount at %r" % (name, ODD_TMPFS), "tmpfs", values(r).get("tmpfs"))
+        ok &= t.check("%s: volume at %r mounted%s" % (name, p, ", with a placeholder on the disk"
+                                                      if under != "-" else ""), "ok", line)
+    ok &= t.check("%s: tmpfs mount at %r" % (name, ODD_TMPFS), "tmpfs", values(r).get("tmpfs"))
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 # Mount destinations, and disk backing files, with control characters are rejected, each shown
 # escaped, before any disk is created: by runcvm-runtime for Docker's mounts, which docker run then
@@ -437,7 +456,8 @@ def run_control(case):
 
 for (name, opts, disks, error), (r, listing) in zip(CONTROL, t.parallel(run_control, CONTROL)):
     name = "control characters, " + name
-    t.check("%s: rejected" % name, True, r.returncode != 0)
+    t.check("%s: rejected" % name, True, r.returncode != 0,
+            context="exit status %d\n%s" % (r.returncode, r.stdout))
     if not t.check("%s: error message" % name, True, error in r.stdout):
         t.log("output:\n%s" % r.stdout)
     t.check("%s: nothing created" % name, "", listing)
@@ -488,10 +508,10 @@ for (kind, fs), r in zip(BACKING, t.parallel(run_backing, BACKING)):
     v = values(r)
     entries = v.get("entries", "").split()
     if kind == "unrelated":
-        t.check("%s: the volume's state.img is kept" % name, "seed", v.get("state"))
+        t.check("%s: the volume's state.img is kept" % name, "seed", v.get("state"), context=r.stdout)
     else:
         t.check("%s: no backing file on the disk" % name, ["link.img"] if kind == "dangling" else [],
-                [e for e in entries if e.endswith(".img")])
+                [e for e in entries if e.endswith(".img")], context=r.stdout)
 
 # Backing files reached through symbolic links to paths with a space and a ',': each Container/VM
 # starts with both disks mounted, creating them, then finding them again.
@@ -515,7 +535,7 @@ for step, r in (("created", WS_FIRST), ("found again", WS_SECOND)):
     if not t.check("%s: exit status" % name, 0, r.returncode):
         t.log("output:\n%s" % r.stdout)
         continue
-    t.check("%s: both disks mounted" % name, "yes", values(r).get("mounted"))
+    t.check("%s: both disks mounted" % name, "yes", values(r).get("mounted"), context=r.stdout)
 t.check("backing files through links to paths with a space and a ',': created at the links' targets",
         ["a.img", "b.img"], sorted(w for w in WS_LISTING.split() if w.endswith(".img")))
 
@@ -591,7 +611,7 @@ for (name, setup, script, opts, disks, spec, message), (r, before, after) in zip
         t.check("%s: setup Container/VM exit status" % name, 0, r.returncode)
         t.log("output:\n%s" % r.stdout)
         continue
-    t.check("%s: exit status" % name, 241, r.returncode)
+    t.check("%s: exit status" % name, 241, r.returncode, context=r.stdout)
     if not t.check("%s: error message" % name, True, ("disk spec '%s' invalid: %s" % (spec or disks, message)) in r.stdout):
         t.log("output:\n%s" % r.stdout)
     t.check("%s: nothing created" % name, before, after)
@@ -619,10 +639,12 @@ for step, r, expected in zip(("with a volume below it", "without it", "with a tm
         t.log("output:\n%s" % r.stdout)
         continue
     v = values(r)
-    t.check("%s: /data/v is a directory" % name, "yes", v.get("dir"))
-    t.check("%s: /data/v holds" % name, expected, v.get("entries", "?").strip())
+    ok = t.check("%s: /data/v is a directory" % name, "yes", v.get("dir"))
+    ok &= t.check("%s: /data/v holds" % name, expected, v.get("entries", "?").strip())
     if step == "with a tmpfs mount there":
-        t.check("%s: /data/v is the tmpfs mount" % name, "tmpfs", v.get("v"))
+        ok &= t.check("%s: /data/v is the tmpfs mount" % name, "tmpfs", v.get("v"))
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 # --- A whole-root disk with a new xfs disk -----------------------------------------------------
 
@@ -631,8 +653,9 @@ r = vm("whole-root-xfs", "/disks/r,/,ext4,256M;/disks/x,/usr/share,xfs,320M", []
        'echo "fs=$(stat -f -c %T /usr/share)"')
 if t.check("whole-root and xfs disks: exit status", 0, r.returncode):
     v = values(r)
-    t.check("whole-root and xfs disks: /usr/share is the xfs disk", "xfs", v.get("fs"))
-    t.check("whole-root and xfs disks: populated from the image", "default.script", v.get("script"))
+    t.check("whole-root and xfs disks: /usr/share is the xfs disk", "xfs", v.get("fs"), context=r.stdout)
+    t.check("whole-root and xfs disks: populated from the image", "default.script", v.get("script"),
+            context=r.stdout)
 else:
     t.log("output:\n%s" % r.stdout)
 
@@ -669,20 +692,24 @@ for (mode, image), (r, written) in zip(FSTAB, t.parallel(run_fstab, FSTAB)):
         continue
     v = values(r)
     if mode == "disks":
-        t.check("%s: fstab marks the held volume" % name, "#runcvm-held 0 /data/v", v.get("fstab"))
-        t.check("%s: /.runcvm/submounts is gone" % name, "no", v.get("submounts"))
-        t.check("%s: /etc/fstab" % name, "ours" if has_fstab else "none", v.get("etc"))
+        ok = t.check("%s: fstab marks the held volume" % name, "#runcvm-held 0 /data/v", v.get("fstab"))
+        ok &= t.check("%s: /.runcvm/submounts is gone" % name, "no", v.get("submounts"))
+        ok &= t.check("%s: /etc/fstab" % name, "ours" if has_fstab else "none", v.get("etc"))
     else:
-        t.check("%s: fstab lists the held volume" % name, "/.runcvm/submounts/0 /data/v none bind 0 0", v.get("fstab"))
-        t.check("%s: /.runcvm/submounts is kept" % name, "yes", v.get("submounts"))
-        t.check("%s: /etc/fstab is ours" % name, "ours", v.get("etc"))
-        t.check("%s: held volume unmounted" % name, "yes", v.get("unmounted"))
-        t.check("%s: 'mount -a' mounts it again" % name, "yes", v.get("remounted"))
-        t.check("%s: a write to it reaches the volume" % name, "w\n", written)
+        ok = t.check("%s: fstab lists the held volume" % name, "/.runcvm/submounts/0 /data/v none bind 0 0",
+                     v.get("fstab"))
+        ok &= t.check("%s: /.runcvm/submounts is kept" % name, "yes", v.get("submounts"))
+        ok &= t.check("%s: /etc/fstab is ours" % name, "ours", v.get("etc"))
+        ok &= t.check("%s: held volume unmounted" % name, "yes", v.get("unmounted"))
+        ok &= t.check("%s: 'mount -a' mounts it again" % name, "yes", v.get("remounted"))
+        ok &= t.check("%s: a write to it reaches the volume" % name, "w\n", written)
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, r.stdout)
 
 r = t.docker("run", "--rm", *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(), "--env", "RUNCVM_FSTAB=some",
              "alpine", "true", timeout=TIMEOUT)
-t.check("invalid RUNCVM_FSTAB: rejected", True, r.returncode != 0)
+t.check("invalid RUNCVM_FSTAB: rejected", True, r.returncode != 0,
+        context="exit status %d\n%s" % (r.returncode, r.stdout))
 if not t.check("invalid RUNCVM_FSTAB: error message", True, "RUNCVM_FSTAB 'some' invalid" in r.stdout):
     t.log("output:\n%s" % r.stdout)
 
@@ -731,7 +758,7 @@ def run_systemd(case):
         r = t.docker("exec", container, "sh", "-c", SYSTEMD_PROBE)
     failed = t.docker("exec", container, "systemctl", "--failed", "--no-legend").stdout
     t.docker("rm", "-f", container)
-    return {"values": values(r), "failed": failed, "own": t.volume_read(vol, "own")}
+    return {"values": values(r), "output": r.stdout, "failed": failed, "own": t.volume_read(vol, "own")}
 
 
 for (mode, has_fstab), result in zip(SYSTEMD, t.parallel(run_systemd, SYSTEMD)):
@@ -743,13 +770,16 @@ for (mode, has_fstab), result in zip(SYSTEMD, t.parallel(run_systemd, SYSTEMD)):
     if not t.check("%s: no failed units" % name, "0", v.get("failed")):
         t.log("failed units:\n%s" % result["failed"])
     if mode == "disks":
-        t.check("%s: the held volume is mounted" % name, "yes", v.get("vol"))
-        t.check("%s: /etc/fstab" % name, "yes" if has_fstab else "no", v.get("etc"))
+        t.check("%s: the held volume is mounted" % name, "yes", v.get("vol"), context=result["output"])
+        t.check("%s: /etc/fstab" % name, "yes" if has_fstab else "no", v.get("etc"), context=result["output"])
         continue
-    t.check("%s: restarting the volume's mount unit mounts it again" % name, "yes", v.get("restart_own"))
-    t.check("%s: a write to it then reaches the volume" % name, "own\n", result["own"])
-    t.check("%s: restarting the mount unit of a volume at a path with a space" % name, "yes", v.get("restart_spaced"))
-    t.check("%s: restarting the ancestor's mount unit mounts it again" % name, "kept", v.get("ancestor"))
+    ok = t.check("%s: restarting the volume's mount unit mounts it again" % name, "yes", v.get("restart_own"))
+    ok &= t.check("%s: a write to it then reaches the volume" % name, "own\n", result["own"])
+    ok &= t.check("%s: restarting the mount unit of a volume at a path with a space" % name, "yes",
+                  v.get("restart_spaced"))
+    ok &= t.check("%s: restarting the ancestor's mount unit mounts it again" % name, "kept", v.get("ancestor"))
+    if not ok:
+        t.log_excerpt("%s: probe output" % name, result["output"])
     if not t.check("%s: no failed units after the restarts" % name, "0", v.get("failed_after")):
         t.log("failed units:\n%s" % result["failed"])
 
