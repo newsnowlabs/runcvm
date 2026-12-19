@@ -568,6 +568,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [-] The VM takes one IPv4 address, and one global IPv6 address, from each container interface. On a network with more than one IPv4 subnet, the container interface has an address in each, but the VM has only the first, and the others are unreachable. Podman can create such a network (`podman network create --subnet <A> --subnet <B>`); Docker's bridge driver cannot
       - [+] `macvlan` networks are supported, in `bridge` mode (the default) and `passthru` mode, giving the Container/VM its own MAC address on the physical LAN; see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
       - [-] `ipvlan` networks are not supported: the Container/VM is rejected when it starts (ipvlan has no MAC of its own and the kernel does not allow it as a bridge port); see [macvlan and ipvlan networks](#macvlan-and-ipvlan-networks)
+      - [-] Stacked VLAN tags (802.1ad, or two 802.1Q tags) on the VM's network interfaces are not supported: RunCVM does not forward frames with such tags to the VM, as its firewall cannot find their TCP header. A single 802.1Q tag works
       - [+] `--publish` (or `-p`) is supported
       - [+] `--dns`, `--dns-option`, `--dns-search` are supported
       - [+] `--ip` is supported
