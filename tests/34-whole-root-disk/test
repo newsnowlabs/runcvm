@@ -22,7 +22,7 @@ switches early in boot. In both --init modes:
   image's contents at another disk's destination, which that disk holds
   instead.
 
-These disk specs are rejected, the Container/VM exiting with status 1 and
+These disk specs are rejected, the Container/VM exiting with status 241 and
 reporting the invalid spec:
 
 - a second disk with destination '/';
@@ -76,8 +76,8 @@ def case_live(init):
     disk_opts = ["-v", disks + ":/disks", "--env", "RUNCVM_DISKS=/disks/root,/,ext4,1G"]
     results = []
 
-    def result(desc, expected, actual):
-        results.append(("%s: %s" % (mode, desc), expected, actual))
+    def result(desc, expected, actual, context=None):
+        results.append(("%s: %s" % (mode, desc), expected, actual, context))
 
     try:
         t.cleanup_container(name)
@@ -108,10 +108,12 @@ def case_live(init):
         result("/etc/hosts names the container, and hostname is set", "1\nwholeroot", r.stdout.strip())
         # The trailing '.' makes the name absolute, so no search domain applies to it.
         r = ex(name, "nslookup", name + ".")
-        result("container's name resolves through Docker's DNS", True, r.returncode == 0)
+        result("container's name resolves through Docker's DNS", True, r.returncode == 0,
+               "exit status %d\n%s" % (r.returncode, r.stdout))
 
         r = t.docker("diff", name)
-        result("'docker diff' does not show a file written outside volumes", False, "/on-disk" in r.stdout)
+        result("'docker diff' does not show a file written outside volumes", False, "/on-disk" in r.stdout,
+               r.stdout)
 
         t.docker("stop", "-t", "30", name)
         r = t.docker("inspect", "-f", "{{.State.ExitCode}}", name)
@@ -170,8 +172,8 @@ invalid = t.parallel(run_invalid, INVALID)
 
 for init, results in zip(MODES, live):
     t.param("init", "yes" if init else "no")
-    for desc, expected, actual in results:
-        t.check(desc, expected, actual)
+    for desc, expected, actual, context in results:
+        t.check(desc, expected, actual, context)
 
 for init, (results, output) in zip(MODES, excludes):
     t.param("init", "yes" if init else "no")
@@ -180,8 +182,9 @@ for init, (results, output) in zip(MODES, excludes):
         t.log("output:\n%s" % output)
 
 for (name, disks, spec, message), r in zip(INVALID, invalid):
-    t.check("%s: exit status" % name, 1, r.returncode)
-    if not t.check("%s: error message" % name, True, ("disk spec '%s' invalid: %s" % (spec, message)) in r.stdout):
+    passed = t.check("%s: exit status" % name, 241, r.returncode)
+    passed &= t.check("%s: error message" % name, True, ("disk spec '%s' invalid: %s" % (spec, message)) in r.stdout)
+    if not passed:
         t.log("output:\n%s" % r.stdout)
 
 t.finish()

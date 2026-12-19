@@ -7,6 +7,9 @@ host is forwarded to the VM's address, so the container's firewall rules must pi
 connection out of the bridge and hand it to QEMU. The test reads QEMU's RFB greeting through
 the published port, on the default bridge network and on a user-defined network with display
 1, with and without --init, and checks that 'docker exec' still works.
+
+A display number that is not a decimal number fails with RunCVM's own error (exit status 241)
+before the VM starts, and is not evaluated: an expression in it has no effect.
 """
 
 import os
@@ -17,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import framework as t  # noqa: E402
 
 BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 120
+GREETING = "RFB 003.008"
 
 network = t.unique("net")
 t.docker("network", "create", *t.labels(), network, check=True)
@@ -43,18 +47,42 @@ def case(args):
                  *(["--init"] if init else []), *(["--network", net] if net else []),
                  "--env=RUNCVM_DISPLAY_MODE=vnc", "--env=RUNCVM_QEMU_VNC_DISPLAY=%d" % display,
                  "-p", "127.0.0.1::%d" % vnc_port, "alpine", "sleep", "600")
+    if r.returncode != 0:
+        t.log("%s: run failed (exit status %d): %s" % (desc, r.returncode, r.stdout.strip()))
     if r.returncode != 0 or not t.wait_for_exec(name, BOOT_TIMEOUT):
         return [("%s: Container/VM starts and accepts 'docker exec'" % desc, True, False)]
-    port = t.docker("port", name, "%d/tcp" % vnc_port).stdout.strip().rsplit(":", 1)[-1]
+    published = t.docker("port", name, "%d/tcp" % vnc_port).stdout.strip()
+    port = published.rsplit(":", 1)[-1]
+    got = greeting(port)
+    context = None
+    if got != GREETING:
+        # Gathered here, as the Container/VM is removed when the case returns.
+        vnc = [" ".join(words[i:i + 2]) for _, args in t.host_processes(name)
+               for words in [args.split()] for i, w in enumerate(words) if w == "-vnc"]
+        context = "'docker port %s %d/tcp': %s\nQEMU's -vnc option: %s" % (
+            name, vnc_port, published or "(none)", ", ".join(vnc) or "(no QEMU process with -vnc)")
     return [
         ("%s: Container/VM starts and accepts 'docker exec'" % desc, True, True),
-        ("%s: RFB greeting through the published port" % desc, "RFB 003.008", greeting(port)),
+        ("%s: RFB greeting through the published port" % desc, GREETING, got, context),
     ]
 
 
 cases = [(net, display, init) for net, display in ((None, 0), (network, 1)) for init in (False, True)]
 for results in t.parallel(case, cases, remove=True):
-    for desc, expected, actual in results:
-        t.check(desc, expected, actual)
+    for desc, expected, actual, *context in results:
+        t.check(desc, expected, actual, *context)
+
+# A display number that bash arithmetic would evaluate as an expression. Evaluated, it prints
+# 'display-evaluated'; RunCVM's message, which repeats the value, does not contain that text.
+BAD_DISPLAY = 'a[$(echo display-ev""aluated >&2)]'
+r = t.docker("run", "--rm", "--name", t.unique("vnc-bad"), *t.labels(), "--runtime=" + t.RUNTIME,
+             *t.vm_opts(), "--env=RUNCVM_DISPLAY_MODE=vnc", "--env=RUNCVM_QEMU_VNC_DISPLAY=" + BAD_DISPLAY,
+             "alpine", "echo", "workload-ran", timeout=BOOT_TIMEOUT)
+passed = t.check("display %s: exit status" % BAD_DISPLAY, 241, r.returncode)
+passed &= t.check("display %s: RunCVM's message" % BAD_DISPLAY, True, "is not a VNC display number" in r.stdout)
+passed &= t.check("display %s: not evaluated" % BAD_DISPLAY, False, "display-evaluated" in r.stdout)
+passed &= t.check("display %s: workload did not run" % BAD_DISPLAY, False, "workload-ran" in r.stdout)
+if not passed:
+    t.log("output:\n%s" % r.stdout)
 
 t.finish()

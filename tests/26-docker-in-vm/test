@@ -49,12 +49,14 @@ save = subprocess.Popen(["docker", "save", "alpine"], stdout=subprocess.PIPE)
 load = subprocess.run(["docker", "exec", "-i", name, "docker", "load"], stdin=save.stdout,
                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=TIMEOUT)
 save.wait()
-t.check("alpine image loaded into the VM's Docker", True, "Loaded image" in load.stdout)
+t.check("alpine image loaded into the VM's Docker", True, "Loaded image" in load.stdout,
+        "exit status %d\n%s" % (load.returncode, load.stdout))
 
 t.check("container runs in the VM's Docker", "inner-ok",
         ex("docker", "run", "--rm", "alpine", "echo", "inner-ok").stdout.strip())
-t.check("container in the VM's Docker has a network address", True,
-        "inet " in ex("docker", "run", "--rm", "alpine", "ip", "-4", "-o", "addr", "show", "eth0").stdout)
+r = ex("docker", "run", "--rm", "alpine", "ip", "-4", "-o", "addr", "show", "eth0")
+t.check("container in the VM's Docker has a network address", True, "inet " in r.stdout,
+        "exit status %d\n%s" % (r.returncode, r.stdout))
 
 t.check("the VM's Docker uses cgroup v2", "2", ex("docker", "info", "-f", "{{.CgroupVersion}}").stdout.strip())
 t.check("container's memory limit is applied", "67108864",
