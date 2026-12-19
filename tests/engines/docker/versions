@@ -1,5 +1,5 @@
 # Docker Engine versions that the integration tests run with (see install). Each line gives a
-# version and its set:
+# version, its set, and the version of Docker's containerd.io package installed with it:
 #
 #   pr     the Docker that CI runs every test job under, and that the arm64 jobs use: the newest
 #          release, from Docker's apt repository
@@ -8,14 +8,16 @@
 #   distro Docker as a Linux distribution packages it: 'ubuntu', Ubuntu's own docker.io
 #          package, as Ubuntu LTS users install it
 #
-# A version is Docker's version (e.g. 28.5.2), which install finds in Docker's apt repository for
-# the host's Ubuntu release. To move to a newer release, change its line here: CI then tests it
-# from the next run. 'apt-cache madison docker-ce', with Docker's repository configured, lists the
-# versions.
+# A version is Docker's version (e.g. 28.5.2), and a containerd version containerd's (e.g. 2.4.3),
+# which install finds in Docker's apt repository for the host's Ubuntu release, at the newest
+# package revision. To move to a newer release, change its line here: CI then tests it from the
+# next run. 'apt-cache madison docker-ce containerd.io', with Docker's repository configured,
+# lists the versions. The distro set has no containerd version: it uses the distribution's
+# containerd.
 #
-# version  set
-29.10.1    pr
-28.5.2     older
-27.5.1     older
-26.1.4     older
-ubuntu     distro
+# version  set     containerd
+29.10.1    pr      2.4.3
+28.5.2     older   2.4.3
+27.5.1     older   2.4.3
+26.1.4     older   2.4.3
+ubuntu     distro  -
