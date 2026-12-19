@@ -5,9 +5,10 @@
 # requests' own CI runs test the new versions.
 #
 # The pull requests come from a GitHub App installed on the repository, with the Contents and
-# Pull requests permissions (read and write): the repository variable VERSION_BUMP_APP_CLIENT_ID
-# gives its client ID, and the secret VERSION_BUMP_APP_KEY its private key. Each run makes a
-# token for the app that expires after an hour. A pull request that the workflow's own
+# Pull requests permissions (read and write), whose client ID the repository variable
+# VERSION_BUMP_APP_CLIENT_ID gives. Each run gets a token for the app through GitHub Actions'
+# OIDC, with no stored key: the app's workload federation policy permits only this workflow, in
+# this repository, on the default branch. The token expires after an hour. A pull request that the workflow's own
 # GITHUB_TOKEN opens starts no workflow, so its CI would not run. The repository variable
 # VERSION_BUMP_DRAFT, set to true, opens the pull requests as drafts.
 #
@@ -27,6 +28,8 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  # The OIDC token, with which the app's token is made
+  id-token: write
 
 concurrency:
   group: bump-versions
@@ -37,21 +40,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Check the app's settings
+      - name: Check the app's setting
         if: inputs.dry_run != true
         env:
           CLIENT_ID: ${{ vars.VERSION_BUMP_APP_CLIENT_ID }}
-          KEY: ${{ secrets.VERSION_BUMP_APP_KEY }}
         run: |
           [ -n "$CLIENT_ID" ] || { echo "::error::the variable VERSION_BUMP_APP_CLIENT_ID is not set"; exit 1; }
-          [ -n "$KEY" ] || { echo "::error::the secret VERSION_BUMP_APP_KEY is not set"; exit 1; }
       - name: Make the app's token
         id: app
         if: inputs.dry_run != true
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.VERSION_BUMP_APP_CLIENT_ID }}
-          private-key: ${{ secrets.VERSION_BUMP_APP_KEY }}
           permission-contents: write
           permission-pull-requests: write
       - uses: actions/checkout@v4
