@@ -199,7 +199,7 @@ for (fs, init), results in zip(items, t.parallel(run, items, remove=True)):
     t.check("%s: fstab binds /mp/one and /mp/two" % mode, True,
             "/.runcvm/disks/0/mp-one /mp/one none bind 0 0" in fstab
             and "/.runcvm/disks/0/mp-two /mp/two none bind 0 0" in fstab
-            and "/.runcvm/disks/1/default /default none bind 0 0" in fstab)
+            and "/.runcvm/disks/1/default /default none bind 0 0" in fstab, results["fstab"])
 
     if "restart-error" in results:
         t.check("%s: Container/VM restarted" % mode, True, False)

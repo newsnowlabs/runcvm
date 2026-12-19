@@ -53,8 +53,9 @@ def run(init):
 
     t.wait_for("%s's workload listening on port 8080" % name, LISTEN_TIMEOUT, workload_answers)
     results["workload-port"] = reply["text"]
-    results["dropbear-port"] = t.docker("exec", peer, "nc", "-z", "-w", "5", address,
-                                        str(SSHD_PORT)).returncode
+    results["address"] = address
+    r = t.docker("exec", peer, "nc", "-z", "-w", "5", address, str(SSHD_PORT))
+    results["dropbear-port"], results["dropbear-output"] = r.returncode, r.stdout
     results["exec"] = t.docker("exec", name, "echo", "exec-ok").stdout.strip()
     return results
 
@@ -66,9 +67,12 @@ for init, results in zip((False, True), t.parallel(run, (False, True), remove=Tr
         t.check("%s: Container/VM started" % mode, True, False)
         t.log(results["error"])
         continue
-    t.check("%s: peer reaches the workload's port 8080" % mode, "open", results["workload-port"])
+    t.check("%s: peer reaches the workload's port 8080" % mode, "open", results["workload-port"],
+            "the VM's address: %r" % results["address"])
     t.check("%s: peer cannot connect to dropbear's port %d (nc exit status non-zero)" % (mode, SSHD_PORT),
-            True, results["dropbear-port"] != 0)
+            True, results["dropbear-port"] != 0,
+            "nc -z %s %d: exit status %d\n%s" % (results["address"], SSHD_PORT, results["dropbear-port"],
+                                                 results["dropbear-output"]))
     t.check("%s: docker exec works" % mode, "exec-ok", results["exec"])
 
 t.finish()

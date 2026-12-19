@@ -862,6 +862,7 @@ jobs:
         env:
           REGION: ${{ steps.launch.outputs.region }}
           PRICE: ${{ steps.launch.outputs.price }}
+          VOLUME_PRICE: ${{ steps.launch.outputs.volume_price }}
           LOG: ${{ runner.temp }}/launch.jsonl
         run: .github/arm64-metal/launch teardown
 
@@ -871,7 +872,8 @@ jobs:
         env:
           HOST: >-
             ${{ steps.launch.outputs.type }} in ${{ steps.launch.outputs.region }},
-            ${{ steps.launch.outputs.market }} at ${{ steps.launch.outputs.price }} USD/hour
+            ${{ steps.launch.outputs.market }} at ${{ steps.launch.outputs.price }} USD/hour,
+            root volume ${{ steps.launch.outputs.volume_price }} USD/hour
           USAGE: ${{ steps.teardown.outputs.usage }}
         run: |
           # Docker's summary keeps its plain title; each other engine's names the engine.

@@ -67,6 +67,15 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 errors = 0
 _cleanups = []
+# The descriptions of the checks that failed, and an excerpt of each container's logs, kept when
+# the container is removed, for failure_excerpts()
+_failed = []
+_excerpts = {}
+_excerpts_lock = threading.Lock()
+# Lines kept of each container's logs; containers whose excerpts are logged; characters per line
+EXCERPT_LINES = 20
+EXCERPT_CONTAINERS = 8
+EXCERPT_WIDTH = 300
 # The cleanups registered by the current thread's call in parallel(..., remove=True)
 _call = threading.local()
 
@@ -136,6 +145,10 @@ def docker(*args, check=False, timeout=None, capture=True, input=None):
     a detail, because tests check only its exit status.
     """
     cmd = ("docker",) + tuple(args)
+    if args and args[0] == "rm":
+        for name in args[1:]:
+            if not name.startswith("-"):
+                _keep_excerpt(name)
     out = subprocess.PIPE if capture else None
     if timeout is not None or not _has_deadline(cmd):
         r = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT if capture else None,
@@ -330,17 +343,41 @@ def param(key, value):
             f.write("%s\t%s\n" % (key, value))
 
 
-def check(desc, expected, actual):
-    """Compare two values; log and record the result; count failures. Returns True on a pass."""
-    global errors
+def check(desc, expected, actual, context=None):
+    """Compare two values; log and record the result; count failures. Returns True on a pass.
+
+    context, if given, is text (e.g. a command's output) that explains a failure, or a callable
+    that returns it: on a failure, its last lines are logged after the result."""
     if actual == expected:
         log("%s: expected and received %r - PASS" % (desc, actual))
         record_result("PASS", desc)
         return True
     log("%s: expected %r, but got %r - FAIL" % (desc, expected, actual))
     record_result("FAIL", desc)
-    errors += 1
+    _fail(desc)
+    if context is not None:
+        try:
+            text = context() if callable(context) else context
+        except Exception as e:  # a failure to explain the failure must not end the test
+            text = "(not available: %s: %s)" % (type(e).__name__, e)
+        log_excerpt("%s: context" % desc, text)
     return False
+
+
+def _fail(desc):
+    global errors
+    errors += 1
+    _failed.append(desc)
+
+
+def log_excerpt(title, text, lines=30):
+    """Log the last 'lines' lines of text (e.g. a command's output) under a title, each line
+    indented and shortened to EXCERPT_WIDTH characters."""
+    text = text.decode(errors="replace") if isinstance(text, bytes) else str(text or "")
+    all_lines = text.rstrip().splitlines()
+    log("%s%s:" % (title, " (last %d of %d lines)" % (lines, len(all_lines)) if len(all_lines) > lines else ""))
+    for line in all_lines[-lines:] or ["(none)"]:
+        print(">   | %s" % (line if len(line) <= EXCERPT_WIDTH else line[:EXCERPT_WIDTH] + "..."), flush=True)
 
 
 def skip_check(desc, reason):
@@ -353,7 +390,6 @@ def skip_check(desc, reason):
 
 def check_cmd(desc, cmd):
     """Pass if cmd (a callable returning truthy, or an argument list run as a command) succeeds."""
-    global errors
     if callable(cmd):
         ok = bool(cmd())
     else:
@@ -361,7 +397,7 @@ def check_cmd(desc, cmd):
     log("%s - %s" % (desc, "PASS" if ok else "FAIL"))
     record_result("PASS" if ok else "FAIL", desc)
     if not ok:
-        errors += 1
+        _fail(desc)
     return ok
 
 
@@ -374,6 +410,7 @@ def expect_exit(desc, expected, cmd):
 def wait_for(desc, timeout, cmd, interval=1):
     """Poll cmd (callable or argument list) until it succeeds, or give up after timeout seconds."""
     deadline = time.time() + timeout
+    last = None
     while True:
         if callable(cmd):
             ok = bool(cmd())
@@ -381,15 +418,20 @@ def wait_for(desc, timeout, cmd, interval=1):
             # Each attempt has the time left as its deadline (at least a second), at most EXEC_TIMEOUT
             remaining = max(1, min(EXEC_TIMEOUT, deadline - time.time()))
             try:
-                ok = _run(cmd, timeout=remaining, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode == 0
+                r = _run(cmd, timeout=remaining, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         universal_newlines=True, errors="replace")
+                ok = r.returncode == 0
+                last = "exit status %d\n%s" % (r.returncode, r.stdout or "")
             except subprocess.TimeoutExpired:
                 ok = False
+                last = "timed out"
         if ok:
             log("Ready: %s" % desc)
             return True
         if time.time() >= deadline:
             log("Timed out after %ss waiting for: %s" % (timeout, desc))
+            if last is not None:
+                log_excerpt("The last attempt (%s)" % " ".join(cmd), last, lines=10)
             return False
         time.sleep(interval)
 
@@ -519,6 +561,56 @@ def cleanup():
     del _cleanups[:]
 
 
+def _keep_excerpt(name):
+    """Keep the state and the last EXCERPT_LINES lines of the logs of the container, if it exists,
+    before it is removed, for failure_excerpts()."""
+    state = subprocess.run(("docker", "inspect", "-f",
+                            "{{.State.Status}}, exit status {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}"
+                            "{{if .State.Error}}, error: {{.State.Error}}{{end}}", name),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+                           errors="replace")
+    if state.returncode != 0:
+        return
+    logs = subprocess.run(("docker", "logs", "--tail", str(EXCERPT_LINES), name), stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, universal_newlines=True, errors="replace")
+    with _excerpts_lock:
+        _excerpts[name] = (state.stdout.strip(), logs.stdout)
+
+
+_uncaught = []
+_excepthook = sys.excepthook
+
+
+def _note_uncaught(*exc_info):
+    _uncaught.append(exc_info[0])
+    _excepthook(*exc_info)
+
+
+sys.excepthook = _note_uncaught
+
+
+def failure_excerpts():
+    """If the test has failed, log the state and the end of the logs of the containers that the
+    failed checks name (each container's name without its unique() prefix, as a word in a check's
+    description), or of every container if they name none; at most EXCERPT_CONTAINERS. Run at
+    exit, after cleanup()."""
+    if not (_failed or _uncaught) or not _excerpts:
+        return
+    prefix = unique("")
+    short = {name: name[len(prefix):] if name.startswith(prefix) else name for name in _excerpts}
+    named = [n for n in _excerpts if any(re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(short[n]), d)
+                                         for d in _failed)]
+    chosen = named or list(_excerpts)
+    log("The test failed: the state and logs of %s%s" % (
+        "the containers that its failed checks name" if named else "its containers",
+        " (%d of %d)" % (EXCERPT_CONTAINERS, len(chosen)) if len(chosen) > EXCERPT_CONTAINERS else ""))
+    for name in chosen[:EXCERPT_CONTAINERS]:
+        state, logs = _excerpts[name]
+        log_excerpt("%s (%s): its logs" % (short[name], state), logs, lines=EXCERPT_LINES)
+
+
+# Run at exit in the reverse order of registration: cleanup(), which keeps the excerpts, first.
+atexit.register(failure_excerpts)
 atexit.register(cleanup)
 
 
