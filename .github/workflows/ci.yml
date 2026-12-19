@@ -20,9 +20,9 @@
 #     set of tests/engines/podman/static-versions (rootful, tests/run --engine podman);
 #   - on arm64, in the AWS job, under that Docker and that Podman;
 #   - on arm64, in the GH arm64 job, under that Docker alone.
-#   It also runs a small set of tests (DOCKER_OLDER_TESTS, below: networking, DNS, 'docker exec'
+#   It also runs a small set of tests (OLDER_DOCKER_TESTS, below: networking, DNS, 'docker exec'
 #   and lifecycle), in one GH amd64 job each, under each Docker in the older set of
-#   tests/engines/docker/versions.
+#   tests/engines/docker/versions. It runs nothing under the Dockers in the distro set.
 #   A pull request from a fork does not run the AWS job, because GitHub gives it no OIDC token.
 # - Labels on a pull request:
 #   - ci:skip      runs nothing while present; removing it runs CI.
@@ -33,7 +33,7 @@
 #                  tests/engines/podman/static-versions, on amd64 and on arm64.
 #   - ci:-podman   runs the tests under Docker alone; it takes precedence over ci:podman:all.
 #   - ci:docker:all  runs the tests (the tier selected), in 3 GH amd64 shards, under each Docker
-#                  in the older set too, in place of the small set.
+#                  in the older and distro sets too, in place of the small set.
 #   - ci:-amd64    runs no GH amd64 job (selftest, build or test).
 #   - ci:-arm64    runs neither the AWS job nor the GH arm64 job.
 #   Adding ci:extended, ci:all, ci:podman:all or ci:docker:all, or removing ci:skip or ci:-podman,
@@ -42,7 +42,7 @@
 #   ci:-arm64 the arm64 jobs. Other label changes run nothing.
 # - Nightly, on main, the GH jobs and the AWS job: every tier, under the pinned Docker, the
 #   runner's Podman and each static Podman build; and in the GH jobs, the core tier under each
-#   Docker in the older set; with a build that uses no cached layers and pulls its
+#   Docker in the older and distro sets; with a build that uses no cached layers and pulls its
 #   base images afresh, so that changes upstream (Alpine, Docker,
 #   the kernels' packages) that break the build or the tests show up without a commit here.
 #   GitHub disables a public repository's scheduled workflows after 60 days without activity
@@ -51,7 +51,7 @@
 # - By hand (workflow_dispatch), on any branch: the hosts input chooses the GH jobs, the AWS job
 #   or both; the tests input gives tests/run's arguments, podman also runs them under the
 #   static Podman build in the pr set (pr), the runner's Podman (system), or the runner's and
-#   each static build (all), docker also runs them under each Docker in the older set (all), and
+#   each static build (all), docker also runs them under each Docker in the older and distro sets (all), and
 #   fresh_build builds as the nightly run does.
 # Drafts and labels act through the jobs' if: conditions, not through event filters: if CI
 # becomes a required status check, a skipped job counts as passing, whereas a run that an event
@@ -114,8 +114,8 @@ on:
         default: none
       docker:
         description: >-
-          also run the tests, in the GH jobs, under each Docker in the older set of
-          tests/engines/docker/versions (all)
+          also run the tests, in the GH jobs, under each Docker in the older and distro sets
+          of tests/engines/docker/versions (all)
         type: choice
         options: [pr, all]
         default: pr
@@ -141,7 +141,7 @@ env:
   FRESH_BUILD: ${{ github.event_name == 'schedule' || inputs.fresh_build == true }}
   # The tests that a pull request's run, by default, runs under each Docker in the older set:
   # networking, DNS, 'docker exec' and lifecycle.
-  DOCKER_OLDER_TESTS: >-
+  OLDER_DOCKER_TESTS: >-
     14-exit-codes 15-stop-kill 17-lifecycle 20-mounts 24-networking 28-unsupported-networks
     35-exec-args 36-vnc 37-dns-address 40-dropbear-firewall 47-internal-network 58-macvlan-bridge
 
@@ -247,9 +247,11 @@ jobs:
 
   # The test job's matrix, as a JSON list of objects (engine, shard, shards, tests). The engines:
   # - docker (the pinned Docker, in the pr set of tests/engines/docker/versions), always;
-  # - docker-<version> for each Docker in the older set: on pull requests, with DOCKER_OLDER_TESTS
+  # - docker-<version> for each Docker in the older set: on pull requests, with OLDER_DOCKER_TESTS
   #   in 1 shard, or with ci:docker:all the tests selected in 3; nightly, the core tier in 3; by
   #   hand with the docker input all, the tests input in 3;
+  # - docker-<version> for each Docker in the distro set: the same, but on pull requests only with
+  #   ci:docker:all;
   # - podman (the runner's Podman): nightly, on pull requests with ci:podman:all and without
   #   ci:-podman, or by hand with the podman input system or all;
   # - podman-<version> for each static Podman build in tests/engines/podman/static-versions:
@@ -257,7 +259,7 @@ jobs:
   #   podman input all;
   # - podman-<version> for the static build in the pr set alone: on pull requests with neither
   #   ci:-podman nor ci:podman:all, or by hand with the podman input pr.
-  # Each engine but the older Dockers runs the tests selected (TESTS) in 3 shards.
+  # Each engine but the older and distro Dockers runs the tests selected (TESTS) in 3 shards.
   # When a pull request is marked ready for review, it also finds whether earlier runs on the pull
   # request's head commit (e.g. by hand, while it was a draft) passed the GH jobs this run would
   # run, and the AWS job (.github/ci-covered); each that they did is skipped.
@@ -320,15 +322,15 @@ jobs:
               engines+=("podman-$v")
             done
           fi
-          # The older Dockers, and the tests and shards for each
-          older_tests='' older_shards=3
+          # The older and distro Dockers, and the tests and shards for each
+          older_tests='' older_shards=3 distro_tests=''
           if [ "$EVENT" = pull_request ]; then
-            older_tests=$DOCKER_OLDER_TESTS older_shards=1
-            [ "$LABEL_DOCKER_ALL" = true ] && older_tests=$TESTS older_shards=3
+            older_tests=$OLDER_DOCKER_TESTS older_shards=1
+            [ "$LABEL_DOCKER_ALL" = true ] && older_tests=$TESTS older_shards=3 distro_tests=$TESTS
           elif [ "$EVENT" = schedule ]; then
-            older_tests='--tier core'
+            older_tests='--tier core' distro_tests='--tier core'
           elif [ "$DOCKER_INPUT" = all ]; then
-            older_tests=$TESTS
+            older_tests=$TESTS distro_tests=$TESTS
           fi
           entries=()
           for e in "${engines[@]}"; do
@@ -345,7 +347,15 @@ jobs:
               done
             done
           fi
-          # The list has no older Docker: the AWS job, which the list also describes, runs none.
+          if [ -n "$distro_tests" ]; then
+            for v in $(tests/engines/docker/install --list --set distro); do
+              for n in 1 2 3; do
+                entries+=("$(jq -cn --arg e "docker-$v" --argjson n "$n" \
+                  --arg t "$distro_tests" '{engine: $e, shard: $n, shards: 3, tests: $t}')")
+              done
+            done
+          fi
+          # The list has no older or distro Docker: the AWS job, which the list also describes, runs none.
           list=$(printf '%s\n' "${engines[@]}" | jq -R . | jq -cs .)
           matrix=$(printf '%s\n' "${entries[@]}" | jq -cs .)
           echo "Engines: $list"

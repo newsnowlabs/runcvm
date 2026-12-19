@@ -3,9 +3,10 @@
 #
 #   pr     the Docker that CI runs every test job under, and that the arm64 jobs use: the newest
 #          release, from Docker's apt repository
-#   older  the other versions that CI tests: the newest release of each earlier major version
-#          that RunCVM supports (Docker Engine 26 and later), from Docker's apt repository, and
-#          'ubuntu', Ubuntu's own docker.io package, as Ubuntu LTS users install it
+#   older  the newest release of each earlier major version that RunCVM supports (Docker
+#          Engine 26 and later), from Docker's apt repository
+#   distro Docker as a Linux distribution packages it: 'ubuntu', Ubuntu's own docker.io
+#          package, as Ubuntu LTS users install it
 #
 # A version is Docker's version (e.g. 28.5.2), which install finds in Docker's apt repository for
 # the host's Ubuntu release. To move to a newer release, change its line here: CI then tests it
@@ -17,4 +18,4 @@
 28.5.2     older
 27.5.1     older
 26.1.4     older
-ubuntu     older
+ubuntu     distro
