@@ -16,6 +16,11 @@ address. A Container/VM on a macvlan network created over that parent then:
   router);
 - reaches, and is reached by, a plain runc container on the same macvlan
   network (two macvlan siblings on one parent), and resolves its name;
+- resolves a name through its '--dns' server, a plain container on the
+  same macvlan network;
+- serves VNC (QEMU in the container) to the LAN peer and to the plain
+  container. QEMU's replies start in the container, so both need the
+  container's own traffic to reach the LAN;
 - after 'docker restart' with no host at the gateway address (an isolated
   segment, or a router that is down), still answers 'docker exec', reaches
   the plain container, and resolves container names: the VM reaches RunCVM's
@@ -87,6 +92,9 @@ GW_IP = "10.123.45.1"      # the LAN peer, in the namespace; also the network's 
 OFFNET_IP = "10.124.0.1"   # also the LAN peer's, off the network: reached through the gateway
 VM_IP = "10.123.45.50"
 RUNC_IP = "10.123.45.60"
+RUNC_DNS_IP = "10.123.45.53"  # a plain container serving DNS, the Container/VM's --dns server
+VNC_PORT = 5900            # QEMU's VNC server, display 0
+RFB = "RFB 003.008"        # the first bytes QEMU's VNC server sends
 MCAST = "224.0.0.1"        # the all-hosts group; a host on the segment replies to an echo to it
 SUBNET2 = "10.123.46.0/24" # the second macvlan network's; nothing on its LAN answers its gateway
 GW_IP2 = "10.123.46.1"
@@ -103,17 +111,19 @@ RUNC_NOGW_IP = "10.123.49.60"
 RUNC2_IP = "10.123.46.60"         # the plain containers on the second macvlan network and the
 RUNC_BR_IP = "10.123.47.60"       # bridge network (several networks)
 
-# Short, unique names: a network interface name is at most 15 characters.
+# Short, unique names: a network interface name is at most 15 characters. Each starts with rcvt,
+# as every interface a test adds to the host does, so that tests that check the host's interfaces
+# (e.g. 28-unsupported-networks) leave them out.
 SID = os.urandom(4).hex()          # 8 hex characters
-PARENT = "mvp" + SID               # the macvlan parent, in the host
-PEER = "mvl" + SID                 # the veth peer, moved into the namespace
-NS = "mvn" + SID                   # the network namespace holding the peer
-PARENT2 = "mvq" + SID              # the second macvlan parent, in the host: one end of a veth pair
-PARENT2_PEER = "mvr" + SID         # its other end, also in the host, with no address
-PARENT6 = "mvs" + SID              # the dual-stack macvlan parent, in the host
-PEER6 = "mvt" + SID                # its other end, moved into the namespace
-PARENT_NOGW = "mvu" + SID          # the parent of the macvlan network with no gateway
-PARENT_NOGW_PEER = "mvv" + SID     # its other end, in the host, with no address
+PARENT = "rcvtp" + SID             # the macvlan parent, in the host
+PEER = "rcvtl" + SID               # the veth peer, moved into the namespace
+NS = "rcvtn" + SID                 # the network namespace holding the peer
+PARENT2 = "rcvtq" + SID            # the second macvlan parent, in the host: one end of a veth pair
+PARENT2_PEER = "rcvtr" + SID       # its other end, also in the host, with no address
+PARENT6 = "rcvts" + SID            # the dual-stack macvlan parent, in the host
+PEER6 = "rcvtt" + SID              # its other end, moved into the namespace
+PARENT_NOGW = "rcvtu" + SID        # the parent of the macvlan network with no gateway
+PARENT_NOGW_PEER = "rcvtv" + SID   # its other end, in the host, with no address
 
 
 # The LAN set-up and the LAN peer's pings need root: as root, the test runs them directly; otherwise
@@ -177,6 +187,25 @@ def check_by_name(desc, has_dns, probe):
         t.skip_check(desc, NO_DNS)
 
 
+LAN_VNC = (
+    "import socket, sys\n"
+    "s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=8)\n"
+    "data = b''\n"
+    "while len(data) < 11:\n"
+    "    chunk = s.recv(11 - len(data))\n"
+    "    if not chunk:\n"
+    "        break\n"
+    "    data += chunk\n"
+    "print(data.decode('ascii', 'replace'))\n"
+)
+
+
+def vnc_from_lan():
+    """The first bytes that the LAN peer receives from the Container/VM's VNC port."""
+    r = host("ip", "netns", "exec", NS, sys.executable, "-I", "-c", LAN_VNC, VM_IP, str(VNC_PORT), timeout=15)
+    return r.stdout.strip() if r.returncode == 0 else "connection failed: " + r.stdout
+
+
 def exec_ok(container, *cmd):
     """'docker exec CONTAINER CMD', returning (ok, output)."""
     r = subprocess.run(["docker", "exec", container, *cmd],
@@ -217,10 +246,10 @@ except (RuntimeError, OSError, subprocess.SubprocessError) as e:
     t.skip("cannot build the LAN: %s" % e)
 
 # Confirm the host supports a macvlan on the parent, before involving Docker.
-probe = host("ip", "link", "add", "mvprobe" + SID, "link", PARENT, "type", "macvlan", "mode", "bridge")
+probe = host("ip", "link", "add", "rcvtx" + SID, "link", PARENT, "type", "macvlan", "mode", "bridge")
 if probe.returncode != 0:
     t.skip("the host does not support macvlan: %s" % probe.stdout)
-host("ip", "link", "del", "mvprobe" + SID)
+host("ip", "link", "del", "rcvtx" + SID)
 
 network = t.unique("macvlan")
 r = t.docker("network", "create", "-d", "macvlan", "--subnet", SUBNET, "--gateway", GW_IP,
@@ -236,8 +265,13 @@ t.cleanup_container(vm)
 peer = t.unique("macvlan-peer")
 t.cleanup_container(peer)
 
+dns_server = t.unique("macvlan-dns")
+t.check("a DNS server starts on the macvlan network", True,
+        t.dns_server(dns_server, "--network", network, "--ip", RUNC_DNS_IP))
+
 r = t.docker("run", "-d", "--name", vm, "--runtime=" + t.RUNTIME, *t.labels(), *t.vm_opts(),
-             "--network", network, "--ip", VM_IP, "alpine", "sleep", "3600")
+             "--env=RUNCVM_DISPLAY_MODE=vnc", "--env=RUNCVM_QEMU_VNC_DISPLAY=0", "--network", network, "--ip", VM_IP, "--dns", RUNC_DNS_IP,
+             "alpine", "sleep", "3600")
 if not t.check("Container/VM starts on the macvlan network", 0, r.returncode):
     t.log(r.stdout)
     t.finish()
@@ -284,6 +318,17 @@ if t.wait_for_exec(peer, BOOT_TIMEOUT):
                   lambda: "(%s)" % RUNC_IP in exec_ok(vm, "ping", "-c", "1", "-w", "4", peer)[1])
 else:
     t.check("plain container is reachable for the sibling checks", True, False)
+
+# The Container/VM's --dns server is a plain container on the macvlan network.
+ok, out = exec_ok(vm, "getent", "hosts", t.DNS_TEST_NAME)
+t.check("Container/VM resolves a name through its --dns server on the macvlan network", t.DNS_TEST_ADDR,
+        (out.split() or [""])[0] if ok else "lookup failed: " + out)
+
+# QEMU's VNC server, in the container, answers the LAN peer and the plain container. Its replies
+# are the container's own traffic to the LAN.
+t.check("LAN peer -> Container/VM's VNC port", RFB, vnc_from_lan())
+ok, out = exec_ok(peer, "sh", "-c", "nc -w 4 %s %d </dev/null | head -c 11" % (VM_IP, VNC_PORT))
+t.check("plain container -> Container/VM's VNC port", RFB, out if ok else "connection failed: " + out)
 
 # Remove the gateway address from the LAN, then restart: the Container/VM still answers 'docker
 # exec' and resolves names, as it reaches RunCVM's DNS and 'docker exec' address on its link.

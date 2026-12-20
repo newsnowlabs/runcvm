@@ -4,7 +4,10 @@
 . ../framework.sh
 
 # TEST VARIABLES
-NODE=50-http-docker-swarm-node
+# Names unique to this run, so that runs and other tests can proceed concurrently
+NODE=$(unique 50-swarm-node)
+NETWORK=$(unique 50-mtu)
+SWARM=$(unique 50-swarm)
 
 # Number of nodes
 NODES=${NODES:-3}
@@ -20,8 +23,8 @@ NO_CLEAN_IMAGE=${NO_CLEAN_IMAGE:-0}
 
 # OVERRIDE FRAMEWORK FUNCTIONS
 nodes() { seq 1 $NODES | sed "s/^/$NODE/"; }
-volumes() { echo swarm $(nodes); }
-networks() { echo runcvm-mtu; }
+volumes() { echo $SWARM $(nodes); }
+networks() { echo $NETWORK; }
 images() { echo $IMAGE; }
 
 # Print the nodes that are not running: launched without --rm, a node that exits stays, with its
@@ -58,16 +61,20 @@ else
 fi
 
 log "Build image ..."
-docker build --iidfile /tmp/iid -f node/Dockerfile node/
-IMAGE=$(cat /tmp/iid)
+IIDFILE=$(mktemp)
+docker build $(labels) --iidfile "$IIDFILE" -f node/Dockerfile node/ || { rm -f "$IIDFILE"; exit 1; }
+IMAGE=$(cat "$IIDFILE")
+rm -f "$IIDFILE"
 
 if [ -n "$MTU" ] && [ "$MTU" -gt 0 ]; then
-  log "Creating network 'runcvm-mtu' with MTU $MTU ..."
-  docker network create --opt com.docker.network.driver.mtu=$MTU --scope=local runcvm-mtu
+  log "Creating network '$NETWORK' with MTU $MTU ..."
+  docker network create $(labels) --opt com.docker.network.driver.mtu=$MTU --scope=local $NETWORK
 else
-  log "Creating network 'runcvm-mtu' with default (unspecified) MTU ..."
-  docker network create --scope=local runcvm-mtu
+  log "Creating network '$NETWORK' with default (unspecified) MTU ..."
+  docker network create $(labels) --scope=local $NETWORK
 fi
+
+docker volume create $(labels) $SWARM >/dev/null
 
 log "Launching $NODES x RunCVM nodes with image $IMAGE ..."
 for n in $(seq 1 $NODES)
@@ -92,11 +99,12 @@ do
   # files the others write to the shared swarm volume.
   docker run \
     -d \
+    $(labels) \
     --runtime=${RUNTIME:-runcvm} \
     --memory=512m \
     $(vm_opts) \
-    --network=runcvm-mtu \
-    --publish=$((8080+$n-1)):80 \
+    --network=$NETWORK \
+    --publish=127.0.0.1::80 \
     --name=$NODE$n \
     --hostname=$NODE$n \
     --env=RUNCVM_VIRTIOFSD_CACHE=none \
@@ -105,7 +113,7 @@ do
     --env=MTU=$MTU \
     --env=DIRD=$DIRD \
     --env=REGISTRY_MIRROR=$REGISTRY_MIRROR \
-    --mount=type=volume,src=swarm,dst=/swarm \
+    --mount=type=volume,src=$SWARM,dst=/swarm \
     $diskopt \
     $IMAGE
 done
@@ -188,10 +196,16 @@ sleep 1
 set +e
 
 if [ "$DIRD" = "1" ]; then
-  DOCKER_IPV4=$(docker network inspect runcvm-mtu --format='{{(index .IPAM.Config 0).Gateway}}')
+  DOCKER_IPV4=$(docker network inspect $NETWORK --format='{{(index .IPAM.Config 0).Gateway}}')
 else
   DOCKER_IPV4="10.0.0."
 fi
+
+# Each node's port 80, published on an address and port Docker chooses
+PORTS=()
+for n in $(seq 1 $NODES); do
+  PORTS+=("$(docker port $NODE$n 80/tcp | head -n 1)")
+done
 
 log "Running $NODE test looking for '$DOCKER_IPV4' at $(date) ..."
 
@@ -201,9 +215,9 @@ for loop in $(seq 1 250)
 do
   i=$((loop % NODES))
 
-  host=http://0.0.0.0:$((8080+i))/
+  host=http://${PORTS[i]}/
 
-  # Uncomment if running inside a Dockside devtainer (which must be preconnected to a precreated runcvm-mtu Docker network).
+  # Uncomment if running inside a Dockside devtainer (which must be preconnected to this test's Docker network, $NETWORK).
   # host=http://$NODE$((i+1)):80/
 
   response=$(curl --max-time 1 -is $host)

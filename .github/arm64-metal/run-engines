@@ -1,0 +1,157 @@
+#!/bin/bash
+# Runs on the CI runner: runs the tests on an arm64 metal host (see launch) under each engine in
+# turn, over SSH, and copies each engine's results to the runner as soon as that engine's tests
+# end. So if the host is lost, only the results of the engine that was running are lost.
+#
+# Usage: run-engines login ENGINE...
+#        run-engines run ENGINE...
+#        run-engines fetch ENGINE...
+#
+#   login  log the host's Docker and each Podman ENGINE in to Docker Hub, with the host's
+#          checkout of .github/dockerhub-login. The token goes on the SSH connection's stdin, so
+#          that it is on no command line, and not in the host's user data, which the host and the
+#          AWS API can read. If the login fails, pulls stay anonymous.
+#   run    for each ENGINE whose results are not on the runner yet: copy Docker's images into a
+#          Podman's storage (copy-images), run the tests in shards (run-shards), and copy the
+#          results to RESULTS/<engine>. Every engine runs, whatever the outcome of the one
+#          before. If the host stops answering SSH, it stops, and writes RESULTS/<engine>/not-run
+#          for that engine and each one after it. Under GitHub Actions, it then sets the step
+#          output lost to true.
+#   fetch  copy to the runner the results of each ENGINE that the host has and the runner does
+#          not: e.g. those of an engine that a step timeout stopped.
+#
+# ENGINE is docker, podman (the host's package) or podman-<version> (a static build that
+# tests/engines/podman/install-static installed). A static build runs under tests/run
+# --engine podman, with RUNCVM_TEST_PODMAN naming its script.
+#
+# Settings (environment):
+#   IP, KEY        the host's address, and the SSH private key's file               (required)
+#   RESULTS        the runner's results directory, with one subdirectory for each engine
+#                  (required)
+#   KNOWN_HOSTS    the SSH known-hosts file   (default ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/arm64-metal-known-hosts)
+#   SHARDS         the number of shards                                             (default 8)
+#   TESTS          tests/run's arguments, split into words                  (default --tier core)
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN  login: the Docker Hub account and its access token
+#
+# Exit status: 0 if every engine's tests passed; 1 if any failed, or their results could not be
+# copied; 3 if the host stopped answering SSH, with RESULTS/<engine>/not-run for each engine
+# that has no results.
+#
+# The engine's results are on the runner when RESULTS/<engine>/fetched exists.
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SHARDS=${SHARDS:-8}
+TESTS=${TESTS:---tier core}
+KNOWN_HOSTS=${KNOWN_HOSTS:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/arm64-metal-known-hosts}
+
+# The keep-alive ends a session within about 90 seconds of the host going.
+host() {
+  ssh -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" -o ServerAliveInterval=30 -o ConnectTimeout=30 \
+    "ubuntu@$IP" "$@"
+}
+
+# up: succeeds if the host answers SSH, within two tries.
+up() {
+  host true 2>/dev/null && return 0
+  sleep 15
+  host true 2>/dev/null
+}
+
+# fetch ENGINE: copy the host's results/ENGINE to RESULTS/ENGINE, as one compressed stream, as
+# the results are thousands of small files.
+fetch() {
+  local e=$1
+  mkdir -p "$RESULTS/$e" &&
+    host tar -czf - -C results "$e" | tar -xzf - -C "$RESULTS" &&
+    : >"$RESULTS/$e/fetched"
+}
+
+do_login() {
+  local e podmans=()
+  for e in "$@"; do
+    case "$e" in
+      docker) ;;
+      podman) podmans+=(podman) ;;
+      *) podmans+=("/usr/local/sbin/$e") ;;
+    esac
+  done
+  printenv DOCKERHUB_TOKEN | host DOCKERHUB_USERNAME="$(printf %q "${DOCKERHUB_USERNAME:-}")" \
+    runcvm/.github/dockerhub-login "${podmans[@]}" ||
+    echo '::warning::Docker Hub login failed: pulls are anonymous'
+}
+
+# lost ENGINE...: record that each ENGINE without results on the runner has none, as the host
+# stopped answering.
+lost() {
+  local e
+  for e in "$@"; do
+    [ -e "$RESULTS/$e/fetched" ] && continue
+    mkdir -p "$RESULTS/$e"
+    echo "no results: the host stopped answering SSH before the engine's results were copied" >"$RESULTS/$e/not-run"
+  done
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "lost=true" >>"$GITHUB_OUTPUT"
+}
+
+do_run() {
+  local engines=("$@") i e run_env engine_opt podman_cmd status=0 rc
+  for i in "${!engines[@]}"; do
+    e=${engines[$i]}
+    [ -e "$RESULTS/$e/fetched" ] && continue
+    case "$e" in
+      docker) run_env='' engine_opt=docker podman_cmd='' ;;
+      podman) run_env='' engine_opt=podman podman_cmd=podman ;;
+      *) run_env="RUNCVM_TEST_PODMAN=/usr/local/sbin/$e" engine_opt=podman podman_cmd=/usr/local/sbin/$e ;;
+    esac
+    echo "=== $e"
+    rm -f "$RESULTS/$e/not-run"
+    if ! up; then
+      echo "::error::The host stopped answering SSH before the $e tests"
+      lost "${engines[@]:$i}"; return 3
+    fi
+    if [ -n "$podman_cmd" ]; then
+      host bash -s -- "$podman_cmd" <"$HERE/copy-images" ||
+        echo "::warning::$e: copying some of Docker's images failed"
+    fi
+    # TESTS holds several arguments, so it is split into words.
+    # shellcheck disable=SC2086
+    host $run_env bash -s -- "$SHARDS" "/home/ubuntu/results/$e" $TESTS --engine "$engine_opt" \
+      <"$HERE/run-shards"
+    rc=$?
+    # ssh's own errors, such as a lost connection, give 255.
+    if [ "$rc" = 255 ] && ! up; then
+      echo "::error::The host stopped answering SSH during the $e tests"
+      lost "${engines[@]:$i}"; return 3
+    fi
+    [ "$rc" = 0 ] || status=1
+    if ! fetch "$e"; then
+      if ! up; then
+        echo "::error::The host stopped answering SSH before the $e results were copied"
+        lost "${engines[@]:$i}"; return 3
+      fi
+      echo "::error::Copying the $e results failed"; status=1
+    fi
+  done
+  return $status
+}
+
+do_fetch() {
+  local e status=0
+  for e in "$@"; do
+    [ -e "$RESULTS/$e/fetched" ] || [ -e "$RESULTS/$e/not-run" ] && continue
+    host test -d "results/$e" 2>/dev/null || continue
+    fetch "$e" || status=1
+  done
+  return $status
+}
+
+[ -n "${IP:-}" ] && [ -n "${KEY:-}" ] && [ -n "${RESULTS:-}" ] ||
+  { echo "run-engines: IP, KEY and RESULTS are required" >&2; exit 2; }
+set -o pipefail
+cmd=${1:-}; shift
+case "$cmd" in
+  login) do_login "$@" ;;
+  run) do_run "$@" ;;
+  fetch) do_fetch "$@" ;;
+  *) echo "usage: $0 {login|run|fetch} ENGINE..." >&2; exit 2 ;;
+esac
