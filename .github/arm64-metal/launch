@@ -71,6 +71,8 @@
 #   REGION         teardown: the run's region, saving a search of every region
 #   PRICE, VOLUME_PRICE  teardown: the instance's and the root volume's prices (USD/hour), as
 #                  launch gives them, for the cost it reports
+#   END_WAIT       teardown: seconds to wait for a state reason while a host shuts down
+#                  without one                                (default 0)
 #   REPO, REF      the GitHub repository and the ref or commit that the host builds
 #                  (default newsnowlabs/runcvm, main)
 #   PUBKEY         launch: the SSH public key the host accepts for user ubuntu  (required)
@@ -94,6 +96,7 @@ MIN_SCORE=${MIN_SCORE:-1}
 PRICE_CAP_PCT=${PRICE_CAP_PCT:-100}
 FALLBACK=${FALLBACK:-ondemand}
 MAX_MINUTES=${MAX_MINUTES:-120}
+END_WAIT=${END_WAIT:-0}
 ROOT_SIZE=${ROOT_SIZE:-100}
 LOCAL_ROOT_SIZE=${LOCAL_ROOT_SIZE:-30}
 ROOT_IOPS=${ROOT_IOPS:-16000}
@@ -693,16 +696,23 @@ end_of() {
 # terminated instance for about an hour, so this must run soon after the host ends.
 # Under GitHub Actions, sets the step output end to the end of a host that did not end by
 # teardown, e.g. "spot interruption" (with several such hosts, the last one's).
+# With END_WAIT, waits up to END_WAIT seconds for a state reason while an instance is shutting
+# down or stopping without one.
 host_ends() {
-  local r=$1 id state code type az life market end listed=0 rows
-  if ! rows=$(aws --region "$r" ec2 describe-instances \
-                --filters Name=tag:Project,Values="$PROJECT_TAG" Name=tag:Run,Values="$RUN" \
-                --query 'Reservations[].Instances[].[InstanceId, State.Name, StateReason.Code, InstanceType, Placement.AvailabilityZone, InstanceLifecycle]' \
-                --output text 2>&1); then
-    logrec region="$r" outcome=ended end="not known" detail="describe-instances failed: $rows"
-    echo "Could not read run $RUN's instances in $r: $rows"
-    return 0
-  fi
+  local r=$1 id state code type az life market end listed=0 rows waited=0
+  while :; do
+    if ! rows=$(aws --region "$r" ec2 describe-instances \
+                  --filters Name=tag:Project,Values="$PROJECT_TAG" Name=tag:Run,Values="$RUN" \
+                  --query 'Reservations[].Instances[].[InstanceId, State.Name, StateReason.Code, InstanceType, Placement.AvailabilityZone, InstanceLifecycle]' \
+                  --output text 2>&1); then
+      logrec region="$r" outcome=ended end="not known" detail="describe-instances failed: $rows"
+      echo "Could not read run $RUN's instances in $r: $rows"
+      return 0
+    fi
+    [ "$waited" -lt "$END_WAIT" ] && awk '($2 == "shutting-down" || $2 == "stopping") && $3 == "None" { f = 1 } END { exit !f }' <<<"$rows" ||
+      break
+    sleep 10; waited=$((waited + 10))
+  done
   while read -r id state code type az life; do
     [ -n "$id" ] && [ "$id" != None ] || continue
     listed=1

@@ -688,6 +688,11 @@ jobs:
       # Repeat the spot pass before falling back to on-demand, since metal capacity frees up over
       # minutes; a nightly run can spend the extra latency.
       SPOT_PASSES: 2
+      # After a spot interruption, rerun the engines without results once: on an on-demand host
+      # (ondemand); on spot capacity, with launch's on-demand fallback (spot); or not at all (off).
+      RERUN_ON_INTERRUPT: ondemand
+      # Must equal the job's timeout-minutes, which cannot read env.
+      JOB_MINUTES: 150
     runs-on: ubuntu-24.04
     # Beyond MAX_MINUTES, so that teardown still runs after the host has gone.
     timeout-minutes: 150
@@ -738,6 +743,7 @@ jobs:
 
       - name: SSH key and address
         run: |
+          echo "JOB_START=$(date +%s)" >>"$GITHUB_ENV"
           ssh-keygen -q -t ed25519 -N '' -C "$RUN" -f "$RUNNER_TEMP/host-key"
           ip=$(curl -fsS https://checkip.amazonaws.com)
           echo "::add-mask::$ip"
@@ -767,31 +773,107 @@ jobs:
       - name: Log in to Docker Hub
         env:
           IP: ${{ steps.launch.outputs.ip }}
+          KEY: ${{ runner.temp }}/host-key
+          RESULTS: ${{ runner.temp }}/results
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          podmans=()
-          for engine in $ENGINES; do
-            case "$engine" in
-              docker) ;;
-              podman) podmans+=(podman) ;;
-              *) podmans+=("/usr/local/sbin/$engine") ;;
-            esac
-          done
-          printenv DOCKERHUB_TOKEN | ssh -i "$RUNNER_TEMP/host-key" -o BatchMode=yes \
-            -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" \
-            "ubuntu@$IP" DOCKERHUB_USERNAME="$(printf %q "$DOCKERHUB_USERNAME")" \
-            runcvm/.github/dockerhub-login "${podmans[@]}" ||
-            echo '::warning::Docker Hub login failed: pulls are anonymous'
+          # ENGINES holds several engines, so it is split into words.
+          # shellcheck disable=SC2086
+          .github/arm64-metal/run-engines login $ENGINES
 
+      # The job's result comes from the summary step, which reads every engine's results, so
+      # that a rerun after a spot interruption can pass the job, and a failure on the first host
+      # still fails it.
       - name: Integration tests (${{ env.TESTS }}, ${{ env.SHARDS }} shards, ${{ env.ENGINES }})
+        id: tests
+        continue-on-error: true
         timeout-minutes: 90
         env:
           IP: ${{ steps.launch.outputs.ip }}
           KEY: ${{ runner.temp }}/host-key
           RESULTS: ${{ runner.temp }}/results
-        # ENGINES holds several engines, so it is split into words.
-        run: .github/arm64-metal/run-engines run $ENGINES
+        run: |
+          # ENGINES holds several engines, so it is split into words.
+          # shellcheck disable=SC2086
+          .github/arm64-metal/run-engines run $ENGINES
+
+      # The host stopped answering SSH. The teardown records how it ended, and waits up to a
+      # minute for AWS to give the state reason.
+      - name: Tear down the lost host
+        id: lost
+        if: steps.tests.outputs.lost == 'true' && env.RERUN_ON_INTERRUPT != 'off'
+        env:
+          REGION: ${{ steps.launch.outputs.region }}
+          LOG: ${{ runner.temp }}/launch.jsonl
+          END_WAIT: 60
+        run: .github/arm64-metal/launch teardown
+
+      # Once, after a spot interruption, if the job has time left for the engines without
+      # results. The new host is a run of its own, <RUN>-rerun, which the step output run gives
+      # before the launch starts, so that the teardown finds any host the launch leaves. The
+      # host's lifetime ends before the job's timeout, so that the teardown still runs after the
+      # host has gone.
+      - name: Relaunch after a spot interruption
+        id: relaunch
+        if: steps.lost.outputs.end == 'spot interruption'
+        timeout-minutes: 30
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          LOG: ${{ runner.temp }}/launch.jsonl
+        run: |
+          left=0
+          for engine in $ENGINES; do
+            [ -e "$RUNNER_TEMP/results/$engine/fetched" ] || left=$((left + 1))
+          done
+          minutes=$(( JOB_MINUTES - ($(date +%s) - JOB_START) / 60 ))
+          need=$(( 20 + 10 * left ))
+          if [ "$minutes" -lt "$need" ]; then
+            echo "::warning::No rerun after the spot interruption: the job has $minutes minutes left, and $left engines need about $need"
+            exit 0
+          fi
+          export RUN=$RUN-rerun MAX_MINUTES=$(( minutes - 15 ))
+          echo "run=$RUN" >>"$GITHUB_OUTPUT"
+          [ "$RERUN_ON_INTERRUPT" = ondemand ] && export SPOT_PASSES=0
+          echo "Rerunning $left engines on a new host ($RERUN_ON_INTERRUPT), with $minutes minutes left"
+          PUBKEY=$(cat "$RUNNER_TEMP/host-key.pub") .github/arm64-metal/launch launch
+
+      - name: Wait for the new host to build and install RunCVM
+        if: steps.relaunch.outputs.ip
+        timeout-minutes: 60
+        env:
+          IP: ${{ steps.relaunch.outputs.ip }}
+          KEY: ${{ runner.temp }}/host-key
+          WAIT_MINUTES: 55
+        run: .github/arm64-metal/launch wait
+
+      - name: Log in to Docker Hub on the new host
+        if: steps.relaunch.outputs.ip
+        env:
+          IP: ${{ steps.relaunch.outputs.ip }}
+          KEY: ${{ runner.temp }}/host-key
+          RESULTS: ${{ runner.temp }}/results
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          # ENGINES holds several engines, so it is split into words.
+          # shellcheck disable=SC2086
+          .github/arm64-metal/run-engines login $ENGINES
+
+      # Only the engines without results on the runner.
+      - name: Integration tests on the new host
+        if: steps.relaunch.outputs.ip
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          IP: ${{ steps.relaunch.outputs.ip }}
+          KEY: ${{ runner.temp }}/host-key
+          RESULTS: ${{ runner.temp }}/results
+        run: |
+          # ENGINES holds several engines, so it is split into words.
+          # shellcheck disable=SC2086
+          .github/arm64-metal/run-engines run $ENGINES
 
       # The results of an engine whose tests the step timeout stopped. The keep-alive and the
       # timeout stop a lost connection from holding the host until it terminates itself.
@@ -799,10 +881,13 @@ jobs:
         if: always() && steps.launch.outputs.ip
         timeout-minutes: 15
         env:
-          IP: ${{ steps.launch.outputs.ip }}
+          IP: ${{ steps.relaunch.outputs.ip || steps.launch.outputs.ip }}
           KEY: ${{ runner.temp }}/host-key
           RESULTS: ${{ runner.temp }}/results
-        run: .github/arm64-metal/run-engines fetch $ENGINES
+        run: |
+          # ENGINES holds several engines, so it is split into words.
+          # shellcheck disable=SC2086
+          .github/arm64-metal/run-engines fetch $ENGINES
 
       # Re-assume the role so the teardown step runs under its own session.
       - uses: aws-actions/configure-aws-credentials@v4
@@ -812,13 +897,16 @@ jobs:
           role-session-name: ${{ env.RUN }}-teardown
           aws-region: us-east-1
 
+      # The last host: the new one after a relaunch. Not after a lost host's teardown with no
+      # relaunch.
       - name: Tear down the host
         id: teardown
-        if: always()
+        if: always() && !(steps.lost.outcome == 'success' && !steps.relaunch.outputs.run)
         env:
-          REGION: ${{ steps.launch.outputs.region }}
-          PRICE: ${{ steps.launch.outputs.price }}
-          VOLUME_PRICE: ${{ steps.launch.outputs.volume_price }}
+          RUN: ${{ steps.relaunch.outputs.run || env.RUN }}
+          REGION: ${{ steps.relaunch.outputs.region || steps.launch.outputs.region }}
+          PRICE: ${{ steps.relaunch.outputs.price || steps.launch.outputs.price }}
+          VOLUME_PRICE: ${{ steps.relaunch.outputs.volume_price || steps.launch.outputs.volume_price }}
           LOG: ${{ runner.temp }}/launch.jsonl
         run: .github/arm64-metal/launch teardown
 
@@ -833,22 +921,33 @@ jobs:
             ${{ runner.temp }}/launch.jsonl
           if-no-files-found: ignore
 
-      # After the teardown, so that the summary gives the host's run time and its cost.
+      # After the teardown, so that the summary gives the host's run time and its cost. Fails the
+      # job if any engine's tests did not all pass.
       - name: Summarise the results
         if: always() && steps.launch.outputs.ip
         env:
           HOST: >-
-            ${{ steps.launch.outputs.type }} in ${{ steps.launch.outputs.region }},
-            ${{ steps.launch.outputs.market }} at ${{ steps.launch.outputs.price }} USD/hour,
-            root volume ${{ steps.launch.outputs.volume_price }} USD/hour
+            ${{ steps.relaunch.outputs.type || steps.launch.outputs.type }} in
+            ${{ steps.relaunch.outputs.region || steps.launch.outputs.region }},
+            ${{ steps.relaunch.outputs.market || steps.launch.outputs.market }} at
+            ${{ steps.relaunch.outputs.price || steps.launch.outputs.price }} USD/hour,
+            root volume ${{ steps.relaunch.outputs.volume_price || steps.launch.outputs.volume_price }} USD/hour
           USAGE: ${{ steps.teardown.outputs.usage }}
           END: ${{ steps.teardown.outputs.end }}
+          FIRST: >-
+            ${{ steps.relaunch.outputs.ip && format('rerun after the first host ({0} in {1}) ended: {2}',
+            steps.launch.outputs.type, steps.launch.outputs.region, steps.lost.outputs.end) || '' }}
+          LOST: ${{ steps.lost.outputs.end }}
         run: |
+          [ -n "$FIRST" ] || FIRST=${LOST:+host ended: $LOST}
+          status=0
           # Docker's summary keeps its plain title; each other engine's names the engine.
           for engine in $ENGINES; do
             label=$engine
             [ "$engine" = docker ] && label=''
             # An empty label gives summarise no ENGINE argument.
             # shellcheck disable=SC2086
-            .github/arm64-metal/summarise "$RUNNER_TEMP/results/$engine" "$SHARDS" "$HOST${USAGE:+; $USAGE}${END:+; host ended: $END}" $label || true
+            .github/arm64-metal/summarise "$RUNNER_TEMP/results/$engine" "$SHARDS" \
+              "$HOST${USAGE:+; $USAGE}${END:+; host ended: $END}${FIRST:+; $FIRST}" $label || status=1
           done
+          exit $status
