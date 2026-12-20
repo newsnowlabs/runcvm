@@ -53,6 +53,23 @@ jq_get() {
   jq -r "$@" $file
 }
 
+# Succeeds if a dockerd runs as root without --config-file, and so reads its default configuration
+# file, /etc/docker/daemon.json. A rootless dockerd, or one given another file (e.g. by the Docker
+# snap), does not read that file.
+dockerd_reads_default_config() {
+  local dir args
+  for dir in /proc/[0-9]*; do
+    [ "$(cat "$dir/comm" 2>/dev/null)" = "dockerd" ] || continue
+    [ "$(awk '/^Uid:/ { print $2 }' "$dir/status" 2>/dev/null)" = "0" ] || continue
+    args=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null)
+    case " $args" in
+      *" --config-file"*) ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 usage() {
   cat <<_EOE_ >&2
 
@@ -203,6 +220,15 @@ else
     log "  - Error: dockerd not running; please start dockerd; aborting!"
     exit 1
   fi
+fi
+
+# A host's dockerd can run with no /etc/docker, e.g. in GitHub Codespaces. Where root's dockerd
+# reads its default configuration file, /etc/docker/daemon.json, create /etc/docker, so that the
+# registration below writes that file. This runs before the hand-over to the installed package's
+# installer, so that it also applies to a package whose own installer lacks it.
+if ! [ -d "/etc/docker" ] && dockerd_reads_default_config; then
+  log "- Detected dockerd with no /etc/docker; creating /etc/docker for its default configuration file, /etc/docker/daemon.json"
+  mkdir -p /etc/docker
 fi
 
 # Install the RunCVM package to /opt/runcvm, which the installer image sees mounted at $MNT
