@@ -21,7 +21,7 @@ RUNCVM_JQ=$RUNCVM/usr/bin/jq
 MNT=/runcvm
 REPO=${REPO:-newsnowlabs/runcvm}
 
-# How long docker_restart waits for dockerd to answer after it restarts dockerd, in seconds
+# How long docker_restart allows for the restart command and for dockerd to answer, in seconds
 DOCKERD_RESTART_TIMEOUT=120
 
 log() {
@@ -82,7 +82,7 @@ docker_restart() {
   # - With systemd, run: systemctl restart docker
   # - On GitHub Codespaces, run: sudo killall dockerd && sudo /usr/local/share/docker-init.sh
 
-  local cmd init status deadline
+  local cmd init status deadline limit out
   
   init=$(ps -o comm,pid 1 | grep ' 1$' | awk '{print $1}')
 
@@ -109,16 +109,25 @@ docker_restart() {
     read -p "    - Run this? (Y/n): " yesno
 
     if [ "$yesno" != "${yesno#[Yy]}" ] || [ -z "$yesno" ]; then
+      # The restart command and the wait for dockerd to answer share one deadline,
+      # DOCKERD_RESTART_TIMEOUT seconds from now. Where the host has 'timeout', the restart
+      # command and each 'docker ps' run under it, as a service with no start timeout of its own
+      # can leave the command waiting for ever, and a dockerd that does not answer can leave
+      # 'docker ps' waiting. A failed restart command does not end the wait at once, as the
+      # service manager can restart dockerd by itself. The installer runs under any POSIX sh,
+      # so the clock is 'date +%s'.
+      deadline=$(( $(date +%s) + DOCKERD_RESTART_TIMEOUT ))
+      limit=
+      command -v timeout >/dev/null 2>&1 && limit="timeout $DOCKERD_RESTART_TIMEOUT"
       log "    - Restarting dockerd with: $cmd"
-      sh -c "$cmd" 2>&1 | sed 's/^/      - /'
-      status=${PIPESTATUS[0]}
+      out=$($limit sh -c "$cmd" 2>&1)
+      status=$?
+      [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/      - /'
+      [ "$status" = 124 ] && [ -n "$limit" ] && log "    - The restart command did not finish within $DOCKERD_RESTART_TIMEOUT seconds"
 
-      # Wait for dockerd to answer, up to DOCKERD_RESTART_TIMEOUT seconds. A failed restart
-      # command does not end the wait at once, as systemd can restart dockerd by itself.
-      log "    - Waiting up to $DOCKERD_RESTART_TIMEOUT seconds for dockerd to restart ..."
-      deadline=$((SECONDS + DOCKERD_RESTART_TIMEOUT))
-      until docker ps >/dev/null 2>&1; do
-        if [ $SECONDS -ge $deadline ]; then
+      [ "$(date +%s)" -lt "$deadline" ] && log "    - Waiting up to $(( deadline - $(date +%s) )) more seconds for dockerd to answer ..."
+      until ${limit:+timeout 10} docker ps >/dev/null 2>&1; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
           log "    - Error: dockerd did not answer within $DOCKERD_RESTART_TIMEOUT seconds (restart command exit status $status)"
           if [ "$init" = "systemd" ]; then
             systemctl status docker --no-pager 2>&1 | sed 's/^/      /'
@@ -126,7 +135,7 @@ docker_restart() {
           fi
           exit 1
         fi
-        sleep 0.5
+        sleep 1
       done
       log "    - Restarted dockerd successfully"
 
