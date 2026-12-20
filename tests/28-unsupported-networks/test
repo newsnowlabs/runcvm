@@ -12,6 +12,18 @@
   fails with exit status 241 and an explanation, before the VM starts.
   (--internal networks, which have no default route, are supported: see
   tests/47-internal-network.)
+- Container interface names that RunCVM cannot build on (Docker 28 and
+  later name an interface with the endpoint driver option
+  com.docker.network.endpoint.ifname; Podman with interface_name): one
+  longer than 11 characters, one with a character that nft cannot take
+  in a quoted string ('a\\b'), and one that is the name RunCVM gives another interface's tap
+  device ('lan' and 'tap-lan'). Each fails with exit status 241 and an
+  explanation, before the VM starts.
+- Two networks that give the container the same MAC (with Docker 25 and
+  later, --network name=...,mac-address=... on each): the VM needs a
+  different MAC on each network interface, so the container-side
+  entrypoint fails with exit status 241 and an explanation, before the VM
+  starts.
 
 Run against a RunCVM that does not reject --network=host, the host case
 would itself reconfigure the host's network. That case therefore runs only
@@ -29,6 +41,13 @@ import framework as t  # noqa: E402
 
 HOST_MESSAGE = "The host's network namespace (e.g. --network=host) is not supported"
 NO_NETWORK_MESSAGE = "RunCVM: Error: the container has no network interface"
+IFNAME_MESSAGES = {
+    "long": "has a name longer than 11 characters",
+    "chars": "which RunCVM's firewall rules cannot name",
+    "clash": "has the name that RunCVM gives a device for interface",
+}
+SAME_MAC_MESSAGE = "the VM needs a different MAC on each network interface"
+SAME_MAC = "02:42:ac:28:00:%02x" % (os.getpid() & 0xff)
 TIMEOUT = 600 if t.ACCEL == "tcg" else 120
 
 
@@ -40,15 +59,51 @@ def run(label, *opts):
 def check_failure(desc, r, status, message):
     """STATUS is an exit status, or a tuple of those any of which passes."""
     if isinstance(status, tuple):
-        t.check("%s: exit status in %s" % (desc, status), True, r.returncode in status)
+        passed = t.check("%s: exit status in %s" % (desc, status), True, r.returncode in status)
     else:
-        t.check("%s: exit status" % desc, status, r.returncode)
-    if not t.check("%s: RunCVM's message" % desc, True, message in r.stdout):
+        passed = t.check("%s: exit status" % desc, status, r.returncode)
+    passed &= t.check("%s: RunCVM's message" % desc, True, message in r.stdout)
+    passed &= t.check("%s: workload did not run" % desc, False, "workload-ran" in r.stdout)
+    if not passed:
         t.log("output:\n%s" % r.stdout)
-    t.check("%s: workload did not run" % desc, False, "workload-ran" in r.stdout)
 
 
 check_failure("--network=none", run("none", "--network=none"), 241, NO_NETWORK_MESSAGE)
+
+
+def network_opt(net, ifname):
+    """The --network option that attaches net with the container interface named ifname."""
+    if t.ENGINE == "podman":
+        return "--network=%s:interface_name=%s" % (net, ifname)
+    return "--network=name=%s,driver-opt=com.docker.network.endpoint.ifname=%s" % (net, ifname)
+
+
+version = t.docker("version", "--format", "{{.Server.Version}}").stdout.strip() if t.ENGINE == "docker" else ""
+m = re.match(r"(\d+)\.", version)
+if t.ENGINE == "podman" or (m and int(m.group(1)) >= 28):
+    ifname_nets = [t.unique("ifname-a"), t.unique("ifname-b")]
+    for net in ifname_nets:
+        t.docker("network", "create", *t.labels(), net, check=True)
+        t.cleanup_network(net)
+    for key, desc, opts in (
+            ("long", "interface name longer than 11 characters", [network_opt(ifname_nets[0], "abcdefghijkl")]),
+            ("chars", "interface name 'a\\b'", [network_opt(ifname_nets[0], "a\\b")]),
+            ("clash", "interfaces 'lan' and 'tap-lan'",
+             [network_opt(ifname_nets[0], "lan"), network_opt(ifname_nets[1], "tap-lan")])):
+        check_failure(desc, run("ifname-" + key, *opts), 241, IFNAME_MESSAGES[key])
+else:
+    t.skip_check("container interface names", "needs Docker 28 or later (com.docker.network.endpoint.ifname)")
+
+if m and int(m.group(1)) >= 25:
+    same_mac_nets = [t.unique("same-mac-a"), t.unique("same-mac-b")]
+    for net in same_mac_nets:
+        t.docker("network", "create", *t.labels(), net, check=True)
+        t.cleanup_network(net)
+    check_failure("two networks with the same MAC",
+                  run("same-mac", *["--network=name=%s,mac-address=%s" % (net, SAME_MAC) for net in same_mac_nets]),
+                  241, SAME_MAC_MESSAGE)
+else:
+    t.skip_check("two networks with the same MAC", "needs Docker 25 or later (a MAC for each network)")
 
 if t.ENGINE == "podman":
     # Podman's info names only its default OCI runtime; RunCVM is installed in /opt/runcvm.
@@ -63,19 +118,20 @@ except (OSError, TypeError):
     rejects_host = False
 
 if rejects_host:
-    # The engine's own interfaces, which other Container/VMs and tests running at the same time on
-    # this host add and remove: each container's veth end, and each network's bridge (Docker's br-
-    # and the network id's first 12 hex digits; Podman's podman<n>). RunCVM's would be named after
-    # the host's interfaces (br-<interface>, tap-<interface>), so leaving out the engine's still
-    # shows any change RunCVM makes to the host's own.
-    ENGINE_INTERFACE = re.compile(r"^(veth.*|br-[0-9a-f]{12}|podman[0-9]+)$")
+    # The interfaces that other Container/VMs and tests running at the same time on this host add
+    # and remove: the engine's (each container's veth end, and each network's bridge: Docker's br-
+    # and the network id's first 12 hex digits; Podman's podman<n>), and the tests' own (each
+    # starts with rcvt, e.g. 58-macvlan-bridge's). RunCVM's would be named after the host's
+    # interfaces (br-<interface>, tap-<interface>), so leaving these out still shows any change
+    # RunCVM makes to the host's own.
+    OTHER_INTERFACE = re.compile(r"^(veth.*|br-[0-9a-f]{12}|podman[0-9]+|rcvt.*)$")
 
     def host_network():
         """The host's network interfaces and IPv4 routes, each as a set of lines, leaving out
-        the engine's own interfaces and their routes."""
+        those of other Container/VMs and tests, and their routes."""
         with open("/proc/net/route") as f:
-            routes = set(line.strip() for line in f if not ENGINE_INTERFACE.match(line.split("\t", 1)[0]))
-        return set(i for i in os.listdir("/sys/class/net") if not ENGINE_INTERFACE.match(i)), routes
+            routes = set(line.strip() for line in f if not OTHER_INTERFACE.match(line.split("\t", 1)[0]))
+        return set(i for i in os.listdir("/sys/class/net") if not OTHER_INTERFACE.match(i)), routes
 
     before = host_network()
     check_failure("--network=host", run("host", "--network=host"), t.RUNTIME_ERROR, HOST_MESSAGE)

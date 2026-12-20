@@ -32,6 +32,11 @@ ARG KERNEL_MODULE_COMPRESSION=xz
 ARG APORTS_URL=https://gitlab.alpinelinux.org/alpine/aports.git
 ARG ALPINE_DISTFILES_MIRROR=
 
+# The aports commits the Alpine build stages check out, on the <version>-stable branch of
+# ALPINE_VERSION (APORTS_REF) and of ALPINE_KERNEL_VERSION (APORTS_KERNEL_REF)
+ARG APORTS_REF=196ad97bad81c7957aef72bd308d0fc7c2193ef7
+ARG APORTS_KERNEL_REF=a48e888d13f9b7ed32ce693a2d884f93846f5448
+
 # The kernel.org site the build downloads upstream sources from (e2fsprogs), as a base URL under
 # which kernel.org's /pub tree lies. The default, https://cdn.kernel.org, is kernel.org's content
 # delivery network; https://mirrors.edge.kernel.org, its mirror network, holds the same files.
@@ -45,9 +50,10 @@ FROM alpine:$ALPINE_VERSION as alpine-sdk
 # Redeclare so these are visible inside this stage's RUN
 ARG ALPINE_VERSION
 ARG APORTS_URL
+ARG APORTS_REF
 ARG ALPINE_DISTFILES_MIRROR
 
-# aports must be checked out at the stable branch matching the base image:
+# aports must be checked out at a commit on the stable branch matching the base image:
 # APKBUILDs on master can depend on abuild features that the base release
 # lacks (e.g. dropbear's nftrules subpackage).
 RUN apk update && apk add --no-cache alpine-sdk coreutils && \
@@ -56,11 +62,11 @@ RUN apk update && apk add --no-cache alpine-sdk coreutils && \
     cp -a /root/.abuild/*.pub /etc/apk/keys && \
     { [ -z "$ALPINE_DISTFILES_MIRROR" ] || \
       echo "DISTFILES_MIRROR=$ALPINE_DISTFILES_MIRROR/v${ALPINE_VERSION}" >>/etc/abuild.conf; } && \
-    git clone --depth 1 --single-branch --filter=blob:none --sparse \
-      --branch ${ALPINE_VERSION}-stable \
-      "$APORTS_URL" ~/aports && \
+    git init -q ~/aports && \
     cd ~/aports/ && \
-    git sparse-checkout set main/seabios main/dnsmasq main/dropbear community/virtiofsd
+    git sparse-checkout set main/seabios main/dnsmasq main/dropbear community/virtiofsd && \
+    git fetch -q --depth 1 --filter=blob:none "$APORTS_URL" "$APORTS_REF" && \
+    git checkout -q FETCH_HEAD
 
 # --- BUILD STAGE ---
 # Build base alpine-sdk image, at ALPINE_KERNEL_VERSION, for the patched mkinitfs's build stage
@@ -68,6 +74,7 @@ FROM alpine:$ALPINE_KERNEL_VERSION as alpine-sdk-kernel
 
 ARG ALPINE_KERNEL_VERSION
 ARG APORTS_URL
+ARG APORTS_KERNEL_REF
 ARG ALPINE_DISTFILES_MIRROR
 
 RUN apk update && apk add --no-cache alpine-sdk coreutils && \
@@ -75,11 +82,11 @@ RUN apk update && apk add --no-cache alpine-sdk coreutils && \
     cp -a /root/.abuild/*.pub /etc/apk/keys && \
     { [ -z "$ALPINE_DISTFILES_MIRROR" ] || \
       echo "DISTFILES_MIRROR=$ALPINE_DISTFILES_MIRROR/v${ALPINE_KERNEL_VERSION}" >>/etc/abuild.conf; } && \
-    git clone --depth 1 --single-branch --filter=blob:none --sparse \
-      --branch ${ALPINE_KERNEL_VERSION}-stable \
-      "$APORTS_URL" ~/aports && \
+    git init -q ~/aports && \
     cd ~/aports/ && \
-    git sparse-checkout set main/mkinitfs
+    git sparse-checkout set main/mkinitfs && \
+    git fetch -q --depth 1 --filter=blob:none "$APORTS_URL" "$APORTS_KERNEL_REF" && \
+    git checkout -q FETCH_HEAD
 
 # --- BUILD STAGE ---
 # Build patched SeaBIOS packages (x86_64 only: SeaBIOS uses the ISA bus, which ARM64 lacks)
@@ -138,9 +145,9 @@ abuild -rFf
 EOF
 
 # --- BUILD STAGE ---
-# Build patched dropbear with epka plugin, which accepts only the plugin's keys
-# and runs commands with RunCVM's bash, without reading the image's /etc/passwd,
-# /etc/shadow, /etc/shells or authorized_keys
+# Build patched dropbear, which accepts only the keys in RunCVM's own authorized_keys file
+# (/.runcvm/dropbear/authorized_keys) and runs commands with RunCVM's bash, without reading the
+# image's /etc/passwd, /etc/shadow, /etc/shells or ~/.ssh/authorized_keys
 FROM alpine-sdk as alpine-dropbear
 
 ADD patches/dropbear/runcvm.patch /root/aports/main/dropbear/runcvm.patch
@@ -148,22 +155,9 @@ ADD patches/dropbear/runcvm.patch /root/aports/main/dropbear/runcvm.patch
 RUN <<EOF
 set -e
 cd /root/aports/main/dropbear
-sed -ri '/--disable-pututline/a --enable-plugin \\' APKBUILD
 echo 'sha512sums="${sha512sums}$(sha512sum runcvm.patch)"' >>APKBUILD
 echo 'source="${source}runcvm.patch"' >>APKBUILD
 abuild -rFf
-
-cd /root
-git clone https://github.com/fabriziobertocci/dropbear-epka.git
-cd dropbear-epka
-apk add --no-cache automake autoconf libtool
-libtoolize --force
-aclocal
-autoheader || true
-automake --force-missing --add-missing
-autoconf
-./configure
-make install
 EOF
 
 # --- BUILD STAGE ---
@@ -261,9 +255,7 @@ RUN ALPINE_ARCH=$(uname -m) && \
 COPY --from=e2fsprogs /usr/local/sbin/mke2fs /sbin/mke2fs
 
 # Install patched dropbear
-# dropbear's EPKA plugin, libepka_file.so, is bundled from /usr/lib/dropbear (see BUNDELF_EXTRA_LIBS)
 COPY --from=alpine-dropbear /root/packages/main /tmp/dropbear-pkgs/
-COPY --from=alpine-dropbear /usr/local/lib/libepka_file.so /usr/lib/dropbear/
 RUN ALPINE_ARCH=$(uname -m) && \
     apk add --allow-untrusted /tmp/dropbear-pkgs/$ALPINE_ARCH/dropbear-ssh*.apk \
                               /tmp/dropbear-pkgs/$ALPINE_ARCH/dropbear-dbclient*.apk \
@@ -272,7 +264,7 @@ RUN ALPINE_ARCH=$(uname -m) && \
 # Patch the binaries and set up symlinks
 COPY build-utils/make-bundelf-bundle.sh /usr/local/bin/make-bundelf-bundle.sh
 ENV BUNDELF_BINARIES="busybox bash jq ip bridge nc mke2fs blkid findmnt dnsmasq nft mount s6-applyuidgid qemu-system-x86_64 qemu-ga /usr/lib/qemu/virtiofsd tput coreutils getent dropbear dbclient dropbearkey"
-ENV BUNDELF_EXTRA_LIBS="/usr/libexec/coreutils /usr/lib/dropbear/libepka_file.so /usr/lib/qemu/*.so"
+ENV BUNDELF_EXTRA_LIBS="/usr/libexec/coreutils /usr/lib/qemu/*.so"
 ENV BUNDELF_CODE_PATH="/opt/runcvm"
 ENV BUNDELF_EXEC_PATH="/.runcvm/guest"
 
@@ -597,8 +589,7 @@ RUN for d in /opt/runcvm/kernels/*; do \
 
 # Every file in the package must be readable, and every directory searchable, by all users, as
 # RunCVM's binaries load their libraries (and Podman may run the runtime) as users other than root;
-# and everything writable by root only, as the VM's dropbear, running as root, loads its plugin
-# from the package.
+# and everything writable by root only, as the VM's dropbear runs as root from the package.
 RUN bad=$(find /opt/runcvm ! -type l \( ! -perm -o=r -o -type d ! -perm -o=x -o -perm /022 \)) || \
       { echo "Checking permissions in /opt/runcvm failed" >&2; exit 1; } && \
     [ -z "$bad" ] || { echo "Files with the wrong permissions in /opt/runcvm:" >&2; echo "$bad" | head -20 >&2; exit 1; }

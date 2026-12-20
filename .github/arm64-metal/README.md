@@ -10,19 +10,42 @@ arm64 tests on a `.metal` host that it launches for the run and terminates after
 2. `launch launch` reaps any host of its group left past its expiry (the workflow sets `REAP=1`),
    then launches a spot host for the instance types in `TYPES`, choosing where by AWS's spot
    placement score (how likely a pool is to have capacity and run without interruption) and then
-   by price: the availability zones AWS scores highest come first, cheapest within a score, and
-   the rest follow cheapest-first, across every region enabled in the account. It repeats the
+   by cost: the availability zones AWS scores highest come first, cheapest within a score, and
+   the rest follow cheapest-first, across every region enabled in the account. The cost is the
+   spot price plus the region's price for the host's root volume: gp3 storage, and the IOPS and
+   throughput above gp3's baseline (`ROOT_IOPS`, `ROOT_THROUGHPUT`). This volume price differs
+   by region, and is a large part of the total.
+
+   The "d" types (`c6gd.metal`, `c7gd.metal`) have local NVMe disks (instance store), which
+   cost nothing extra and are much faster than the root volume. On such a host, a boot step
+   joins the disks as one RAID 0 device and puts the storage of Docker, containerd and Podman
+   (`/var/lib/docker`, `/var/lib/containerd`, `/var/lib/containers`) and the RunCVM checkout
+   on it, before it installs anything. Its root volume is then small
+   (`LOCAL_ROOT_SIZE`, 30 GB) at gp3's baseline, so its volume price is close to nothing. The
+   disks' contents are lost when the host terminates, as the root volume's are. It repeats the
    whole ordered pass `SPOT_PASSES` times, since capacity frees up over minutes, and falls back
    to on-demand only when every spot attempt fails. The host builds and installs RunCVM at the
    commit under test.
 3. `launch wait` waits for the host's setup to finish, and prints its log.
-4. `run-shards` runs the tests on the host over SSH, in 8 shards at once; a shard given no tests
-   runs nothing.
-5. `launch teardown` terminates the host, revokes its SSH rule, and reports how long the host ran
-   and, where its price is known, about what that cost.
-6. `summarise` turns the shards' results into annotations and a job summary, which gives the
-   host's type, region, market and price, and, where teardown reported them, its run time and
-   cost.
+4. `run-engines run` runs the tests under each engine in turn. For each engine:
+   - `copy-images` copies Docker's images into a Podman's storage on the host;
+   - `run-shards` runs the tests on the host over SSH, in 8 shards at once. A shard given no
+     tests runs nothing;
+   - `run-engines` copies the engine's results to the runner.
+
+   If the host stops answering SSH, `run-engines` stops. It records each engine that has no
+   results on the runner, for `summarise`.
+5. `run-engines fetch` copies the results that are still on the host to the runner, e.g. after
+   a step timeout.
+6. `launch teardown` records how the host ended in the launch log, e.g. `spot interruption`. It
+   gets the end from the host's state and state reason. It then terminates the host, revokes its
+   SSH rule, and reports how long the host ran. Where the host's prices are known, it also
+   reports about what that cost: the instance's and the root volume's.
+7. `summarise` turns the shards' results into annotations and a job summary. The summary gives
+   the host's type, region, market, price and root volume price. Where teardown reported them,
+   it also gives the host's run time, its cost and its end. For an engine without results,
+   because the host stopped answering SSH, it gives one line under "Not passed" in place of
+   the shards' lines.
 
 `launch`'s header describes its settings.
 
@@ -74,7 +97,7 @@ Every instance, volume and security group `launch` creates is tagged `Project=ru
 IAM policy below lets it create instances, volumes and security groups only with that tag, add
 tags only as it creates them, and terminate, delete or change only resources carrying it, so it
 cannot terminate, delete or modify anything else in the account. It lets it launch only the instance types in
-`TYPES` (`c6g.metal` and `c7g.metal`), so that leaked credentials could not launch costlier
+`TYPES` (`c6g.metal`, `c7g.metal`, `c6gd.metal` and `c7gd.metal`), so that leaked credentials could not launch costlier
 ones; to consider another type, add it to both. The type condition has a statement of its own,
 apart from the volume's: a volume has no instance type, so the condition would refuse it. Its
 `Describe*` and pricing reads cannot be scoped: EC2 does not support resource-level permissions
@@ -121,7 +144,7 @@ and roles alike. In what follows, replace `ACCOUNT_ID` with the AWS account's id
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Project": "runcvm-ci",
-          "ec2:InstanceType": ["c6g.metal", "c7g.metal"]
+          "ec2:InstanceType": ["c6g.metal", "c7g.metal", "c6gd.metal", "c7gd.metal"]
         }
       }
     },
@@ -195,8 +218,8 @@ and roles alike. In what follows, replace `ACCOUNT_ID` with the AWS account's id
 ```
 
 `launch` reads spot prices and placement scores (`DescribeSpotPriceHistory`,
-`GetSpotPlacementScores`) and, only when `PRICE_CAP_PCT` is below 100, on-demand prices through
-the Pricing API (`pricing:GetProducts`); it uses no EC2 key pairs and no Service Quotas. The
+`GetSpotPlacementScores`), and through the Pricing API (`pricing:GetProducts`) each region's
+gp3 prices and, only when `PRICE_CAP_PCT` is below 100, on-demand prices; it uses no EC2 key pairs and no Service Quotas. The
 statements for key pairs (`ImportTaggedKeyPair`, `DeleteKeyPair`, and the key pairs in
 `ReadOnlyDiscovery` and `RunInstancesReference`), the Service Quotas actions, and the
 instance-discovery reads in `ReadOnlyDiscovery` that `launch` does not call
@@ -290,4 +313,4 @@ outbound address varies (e.g. several gateways in turn), give the range in `SSH_
 `SSH_CIDR=192.0.2.0/24`. Hosts launched by hand are in group `manual` unless `GROUP` says
 otherwise, and terminate
 themselves after `MAX_MINUTES` (120 by default) if not torn down first. `launch scan` shows the
-ordered candidates (score, price, region, AZ, type) without launching anything.
+ordered candidates (score, cost, spot price, region, AZ, type) without launching anything.

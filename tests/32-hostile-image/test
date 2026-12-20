@@ -108,7 +108,7 @@ def case(init):
     # wait loop.
     early = t.docker("exec", name, "true")
     results = [("%s: early 'docker exec' uses no command from the image" % mode, False,
-                "not found" in early.stdout)]
+                "not found" in early.stdout, early.stdout)]
 
     def ready_or_exited():
         if t.docker("exec", name, "true").returncode == 0:
@@ -135,8 +135,11 @@ def case(init):
          " ".join(ex("awk", '$2 == "/data" || $2 == "/scratch" { print $2, $3 }',
                      "/proc/mounts").split())),
         ("%s: DNS resolves the container's own name" % mode, True,
-         "Address" in lookup and "NXDOMAIN" not in lookup),
-        ("%s: qemu-ga runs" % mode, True, "qemu-ga" in ex("ps", "-o", "comm").split()),
+         "Address" in lookup and "NXDOMAIN" not in lookup, lookup),
+    ]
+    processes = ex("ps", "-o", "comm")
+    results += [
+        ("%s: qemu-ga runs" % mode, True, "qemu-ga" in processes.split(), processes),
         ("%s: qemu-ga writes no pidfile to the image" % mode, "absent",
          ex("sh", "-c", "[ -e /var/run/qemu-ga.pid ] && echo present || echo absent")),
     ]
@@ -153,7 +156,7 @@ def case(init):
 # Each check names its mode.
 t.param("init", "no, yes")
 for results in t.parallel(case, (False, True), jobs=2, remove=True):
-    for desc, expected, actual in results:
-        t.check(desc, expected, actual)
+    for desc, expected, actual, *context in results:
+        t.check(desc, expected, actual, *context)
 
 t.finish()

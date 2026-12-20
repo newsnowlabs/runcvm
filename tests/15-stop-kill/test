@@ -84,9 +84,10 @@ for (name, init, entrypoint, action, expected, prompt), (status, elapsed, output
         t.log("output:\n%s" % output)
         continue
     t.log("%s: docker %s took %.0fs" % (desc, action, elapsed))
-    t.check("%s: exit status" % desc, expected, status)
+    t.check("%s: exit status" % desc, expected, status, context=output)
     if prompt:
-        t.check("%s: finished before the %ds stop timeout" % (desc, STOP_TIMEOUT), True, elapsed < STOP_TIMEOUT)
+        t.check("%s: finished before the %ds stop timeout" % (desc, STOP_TIMEOUT), True, elapsed < STOP_TIMEOUT,
+                context=output)
     if action == "stop" and not t.check("%s: no QEMU monitor dialogue in 'docker logs'" % desc, False,
                                         "QEMU" in output and "monitor" in output or "system_powerdown" in output):
         t.log("docker logs:\n%s" % output)

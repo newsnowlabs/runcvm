@@ -34,11 +34,18 @@ def ex(*cmd, user=None):
     return t.docker("exec", *(["--user", user] if user else []), name, *cmd)
 
 
-t.check("non-root cannot list /.runcvm", False, ex("ls", "/.runcvm", user="1000").returncode == 0)
-t.check("root can list /.runcvm", True, ex("ls", "/.runcvm").returncode == 0)
-t.check("/.runcvm/guest is read-only to root", True,
-        "Read-only file system" in ex("touch", "/.runcvm/guest/x").stdout)
-t.check("/opt/runcvm is not visible in the VM", False, ex("test", "-e", "/opt/runcvm").returncode == 0)
+def result(r):
+    return "exit status %d\n%s" % (r.returncode, r.stdout)
+
+
+r = ex("ls", "/.runcvm", user="1000")
+t.check("non-root cannot list /.runcvm", False, r.returncode == 0, context=result(r))
+r = ex("ls", "/.runcvm")
+t.check("root can list /.runcvm", True, r.returncode == 0, context=result(r))
+r = ex("touch", "/.runcvm/guest/x")
+t.check("/.runcvm/guest is read-only to root", True, "Read-only file system" in r.stdout, context=result(r))
+r = ex("test", "-e", "/opt/runcvm")
+t.check("/opt/runcvm is not visible in the VM", False, r.returncode == 0, context=result(r))
 
 start_env = t.volume_read(volume, "env") or ""
 exec_env = ex("env").stdout

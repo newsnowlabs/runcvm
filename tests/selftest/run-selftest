@@ -182,6 +182,19 @@ class RunnerTests(unittest.TestCase):
             exit 0
             """)
         ft.add("m-python-fail", PY_PREAMBLE + "t.check('deliberate', 1, 2)\nt.finish()\n")
+        ft.add("r-python-context", PY_PREAMBLE + textwrap.dedent("""\
+            t.check("passes, context unused", 1, 1, context="never shown")
+            t.check("fails, with context", 1, 2, context="first\\nwhy it failed")
+            t.check("fails, with context from a callable", 1, 2, context=lambda: "called on failure")
+            t.wait_for("never", 2, ["sh", "-c", "echo python last words; exit 3"])
+            t.finish()
+            """))
+        ft.add("s-bash-wait-output", """\
+            #!/bin/bash
+            . ../framework.sh
+            wait_for "never" 2 sh -c 'echo bash last words; exit 1'
+            exit 1
+            """)
         ft.add("n-python-skip", PY_PREAMBLE + "t.skip('needs something absent')\n")
         # Leaves a background process holding the output pipe: the runner must not hang.
         ft.add("o-background-child", "#!/bin/bash\nsleep 300 &\necho started\nexit 0\n", timeout=60)
@@ -203,6 +216,7 @@ class RunnerTests(unittest.TestCase):
             "h-extended": "pass", "i-exit-124": "fail", "k-bash-helpers": "pass",
             "l-python-helpers": "pass", "m-python-fail": "fail", "n-python-skip": "skip",
             "o-background-child": "pass", "p-requires-vm": "pass", "q-detail": "pass",
+            "r-python-context": "fail", "s-bash-wait-output": "fail",
         }
         for name, status in expected.items():
             with self.subTest(test=name):
@@ -235,6 +249,17 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("q-detail - > a python detail", verbose.out)
         self.assertNotIn("\x1e", verbose.out)
 
+    def test_failure_context(self):
+        log = self.full.read("logs/r-python-context.log")
+        self.assertNotIn("never shown", log)
+        for line in ("> fails, with context: context:", ">   | first", ">   | why it failed",
+                     "> fails, with context from a callable: context:", ">   | called on failure",
+                     "> The last attempt (sh -c echo python last words; exit 3):", ">   | exit status 3",
+                     ">   | python last words"):
+            self.assertIn(line + "\n", log)
+        log = self.full.read("logs/s-bash-wait-output.log")
+        self.assertIn(">   | bash last words\n", log)
+
     def test_checks_and_params_recorded(self):
         a = self.full.test("a-pass")
         self.assertEqual([c["description"] for c in a["checks"]], ["one equals one", "true succeeds"])
@@ -247,7 +272,7 @@ class RunnerTests(unittest.TestCase):
     def test_tap(self):
         tap = self.full.read("results.tap").splitlines()
         self.assertEqual(tap[0], "TAP version 13")
-        self.assertEqual(tap[1], "1..16")
+        self.assertEqual(tap[1], "1..18")
         self.assertTrue(any(l.endswith(" - a-pass") and l.startswith("ok ") for l in tap))
         self.assertTrue(any(l.startswith("not ok ") and "b-fail-piped # exit code 3" in l for l in tap))
         self.assertTrue(any("d-skip # SKIP IPv6 not enabled" in l for l in tap))
@@ -437,11 +462,12 @@ class RunnerTests(unittest.TestCase):
     def test_parallel_remove(self):
         ft = FakeTests()
         try:
-            # A stand-in docker CLI that logs each command to $DOCKER_LOG
+            # A stand-in docker CLI that logs each command to $DOCKER_LOG, except 'inspect' and 'logs',
+            # which fail as for a container that does not exist (so no log excerpt is kept)
             bindir = os.path.join(ft.root, "bin")
             os.makedirs(bindir)
             with open(os.path.join(bindir, "docker"), "w") as f:
-                f.write('#!/bin/sh\necho "$*" >>"$DOCKER_LOG"\n')
+                f.write('#!/bin/sh\ncase "$1" in inspect|logs) exit 1 ;; esac\necho "$*" >>"$DOCKER_LOG"\n')
             os.chmod(os.path.join(bindir, "docker"), 0o755)
             log = os.path.join(ft.root, "docker.log")
             open(log, "w").close()
@@ -847,6 +873,27 @@ class DockerStandInTests(unittest.TestCase):
                 t.check("python: exec output", c, t.docker("exec", c, "hostname").stdout.strip())
                 t.finish()
                 """))
+            ft.add("x-python-excerpts", PY_PREAMBLE + textwrap.dedent("""\
+                for name in ("speaker", "bystander"):
+                    c = t.unique(name)
+                    t.cleanup_container(c)
+                    t.docker("run", "-d", "--runtime", t.RUNTIME, *t.labels(), "--name", c, "alpine",
+                             "sh", "-c", "echo %s logged this; sleep 600" % name, check=True)
+                t.wait_for("both containers' logs", 30, lambda: all(
+                    "logged this" in t.docker("logs", t.unique(n)).stdout for n in ("speaker", "bystander")))
+                t.check("speaker: a deliberate failure", 1, 2)
+                t.finish()
+                """))
+            ft.add("y-bash-excerpts", """\
+                #!/bin/bash
+                . ../framework.sh
+                N=$(unique bashnode)
+                nodes() { echo $N; }
+                docker run -d $(labels) --runtime=$RUNTIME --name $N alpine sh -c 'echo bash node logged this; sleep 600' >/dev/null
+                wait_for "the node's log" 30 sh -c "docker logs $N | grep -q 'logged this'"
+                check "a deliberate failure" 1 2
+                finish
+                """)
             run_id = "selftest-%d" % os.getpid()
             r = ft.run("--mock", preflight=True, env={"RUNCVM_TEST_RUN_ID": run_id})
             self.assertEqual(r.rc, 1, r.out)
@@ -854,6 +901,11 @@ class DockerStandInTests(unittest.TestCase):
             self.assertEqual(r.status("u-leaky-and-volumes"), "pass", r.out)
             self.assertEqual(r.status("v-hang"), "timeout")
             self.assertEqual(r.status("w-python-docker"), "pass", r.out)
+            # A failed test logs the end of the logs of the containers its failed checks name
+            log = r.read("logs/x-python-excerpts.log")
+            self.assertIn(">   | speaker logged this\n", log)
+            self.assertNotIn("bystander logged this", log)
+            self.assertIn(">   | bash node logged this\n", r.read("logs/y-bash-excerpts.log"))
             for kind in (["ps", "-aq"], ["network", "ls", "-q"], ["volume", "ls", "-q"]):
                 left = subprocess.run(["docker"] + kind + ["--filter", "label=runcvm-test.run=" + run_id],
                                       stdout=subprocess.PIPE, universal_newlines=True).stdout.split()

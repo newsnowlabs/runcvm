@@ -3,7 +3,9 @@
 GitHub Actions error annotation for each test that failed, timed out or was interrupted (and for
 each shard whose results are missing or incomplete, other than one to which run-shards gave
 no tests), and writes a summary in Markdown to $GITHUB_STEP_SUMMARY, or to stdout where that is
-unset. Exits 1 if there is any such test or shard. ENGINE, where given, names the engine that
+unset. Where run-engines left RESULTS/not-run, as the host stopped answering SSH before the
+engine's results were copied, it reports that once in place of the shards. Exits 1 if there is any such test,
+shard or engine. ENGINE, where given, names the engine that
 the tests ran under (e.g. podman-6.2.0) in the annotations' titles and the summary's heading.
 
 Usage: summarise RESULTS SHARDS [HOST-DESCRIPTION [ENGINE]]
@@ -28,7 +30,8 @@ def main(argv):
     engine = argv[4] if len(argv) > 4 else ""
     title = "CI / AWS · arm64" + (" · %s" % engine if engine else "")
     tests, problems = [], []
-    for i in range(1, shards + 1):
+    not_run = os.path.join(results_dir, "not-run")
+    for i in range(1, shards + 1) if not os.path.exists(not_run) else []:
         path = os.path.join(results_dir, "shard-%d" % i, "results.json")
         if not os.path.exists(path) and os.path.exists(os.path.join(results_dir, "shard-%d" % i, "no-tests")):
             continue
@@ -43,6 +46,10 @@ def main(argv):
         for t in data.get("tests", []):
             t["shard"] = i
             tests.append(t)
+
+    if os.path.exists(not_run):
+        with open(not_run) as f:
+            problems.append(f.read().strip() or "not run")
 
     counts = {s: sum(1 for t in tests if t["status"] == s) for s in ("pass", "fail", "timeout", "skip", "interrupted")}
     failed = [t for t in tests if t["status"] in ("fail", "timeout", "interrupted")]
