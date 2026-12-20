@@ -27,13 +27,25 @@ arm64 tests on a `.metal` host that it launches for the run and terminates after
    to on-demand only when every spot attempt fails. The host builds and installs RunCVM at the
    commit under test.
 3. `launch wait` waits for the host's setup to finish, and prints its log.
-4. `run-shards` runs the tests on the host over SSH, in 8 shards at once; a shard given no tests
-   runs nothing.
-5. `launch teardown` terminates the host, revokes its SSH rule, and reports how long the host ran
-   and, where its prices are known, about what that cost: the instance's and the root volume's.
-6. `summarise` turns the shards' results into annotations and a job summary, which gives the
-   host's type, region, market, price and root volume price, and, where teardown reported them,
-   its run time and cost.
+4. `run-engines run` runs the tests under each engine in turn. For each engine:
+   - `copy-images` copies Docker's images into a Podman's storage on the host;
+   - `run-shards` runs the tests on the host over SSH, in 8 shards at once. A shard given no
+     tests runs nothing;
+   - `run-engines` copies the engine's results to the runner.
+
+   If the host stops answering SSH, `run-engines` stops. It records each engine that has no
+   results on the runner, for `summarise`.
+5. `run-engines fetch` copies the results that are still on the host to the runner, e.g. after
+   a step timeout.
+6. `launch teardown` records how the host ended in the launch log, e.g. `spot interruption`. It
+   gets the end from the host's state and state reason. It then terminates the host, revokes its
+   SSH rule, and reports how long the host ran. Where the host's prices are known, it also
+   reports about what that cost: the instance's and the root volume's.
+7. `summarise` turns the shards' results into annotations and a job summary. The summary gives
+   the host's type, region, market, price and root volume price. Where teardown reported them,
+   it also gives the host's run time, its cost and its end. For an engine without results,
+   because the host stopped answering SSH, it gives one line under "Not passed" in place of
+   the shards' lines.
 
 `launch`'s header describes its settings.
 
