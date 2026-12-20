@@ -6,22 +6,24 @@
 # Usage: bump-versions [--dry-run]
 #   --dry-run   print each change and its diff; push nothing and open no pull request
 #
-# The components and their pins:
-#   docker-<major>   a docker line of tests/engines/docker/versions (pr or older set): the newest
-#                    release of its major version in Docker's apt repository. A new major version
-#                    moves the pr line to it, and adds the newest release of the pr line's major
-#                    version to the older set.
-#   containerd, buildx, compose
-#                    their lines of tests/engines/docker/versions: the newest release in Docker's
-#                    apt repository
-#   podman-<series>  the lines of tests/engines/podman/static-versions for each version series
-#                    that its table gives as <major>.<minor>.x (the newest release of the
-#                    series) or <major>.x upstream (the newest release): the archives' hashes,
-#                    after their signatures are checked
+# The components, their pins, and the newer releases that get a pull request:
+#   docker-<major>   the pr line of tests/engines/docker/versions, for a new minor or major
+#                    version (a new <major>.<minor>) of Docker in Docker's apt repository. A new
+#                    major version also adds the newest release of the pr line's major version
+#                    to the older set.
+#   containerd       its line of tests/engines/docker/versions, for a new <major>.<minor>
+#   buildx, compose  their lines of tests/engines/docker/versions, for a new major version: a new
+#                    <major>, or for a 0.x version a new 0.<minor>
+#   podman-upstream  the lines of tests/engines/podman/static-versions for the series that its
+#                    table gives as <major>.x upstream, for a new <major>.<minor> of static
+#                    Podman: the archives' hashes, after their signatures are checked
 #   aports, aports-kernel
-#                    APORTS_REF and APORTS_KERNEL_REF in the Dockerfile: the newest commit on
-#                    the Alpine stable branch that changes a recipe that the build checks out
-# Docker's packages must be in the repository for both amd64 and arm64.
+#                    APORTS_REF and APORTS_KERNEL_REF in the Dockerfile, for each newer commit on
+#                    the Alpine stable branch that changes a recipe that the build checks out.
+#                    These pins set what the RunCVM image holds.
+# Other newer releases of Docker's packages and of static Podman, such as patch releases, get no
+# pull request: the script logs them. Docker's packages must be in the
+# repository for both amd64 and arm64.
 #
 # Each new version has one pull request, from branch bump/<component>-<version>, and never a
 # second: if a pull request from that branch exists, open, closed or merged, nothing happens for
@@ -152,6 +154,20 @@ describe() {
   } >"$1"
 }
 
+# Prints version $1's series at level $2: minor, <major>.<minor>; major, <major>, or for a 0.x
+# version 0.<minor>, as semantic versioning treats a 0.x minor release as a major one.
+series() {
+  local IFS=. v
+  read -r -a v <<<"$1"
+  if [ "$2" = minor ] || [ "${v[0]}" = 0 ]; then echo "${v[0]}.${v[1]}"; else echo "${v[0]}"; fi
+}
+
+# Logs a newer release $3 of component $1 that gets no pull request, as it is in the series of the
+# pinned version $2.
+no_pr() {
+  log "$1: $3 is newer than $2, in the same series, so it gets no pull request"
+}
+
 # --- docker-<major> ---
 
 # Sets the version of the docker line of set $1 with version $2 to $3, in $WORK/tree.
@@ -194,12 +210,17 @@ EOF
     fi
     [ -n "$new" ] || { log "docker $old: no release of Docker $major in Docker's repository"; continue; }
     [ "$(printf '%s\n%s\n' "$old" "$new" | newest)" = "$old" ] && continue
+    if [ "$set" != pr ] || [ "$(series "$old" minor)" = "$(series "$new" minor)" ]; then
+      no_pr "docker ($set set)" "$old" "$new"
+      continue
+    fi
     start_change
-    set_docker_line "$set" "$old" "$new"
-    title="CI: test Docker $new"
-    body="Docker $new in place of $old, in the $set set of $DOCKER_VERSIONS."
+    set_docker_line pr "$old" "$new"
+    title="CI: test Docker $new (a new minor version)"
+    body="Docker $new, a new minor version, in place of $old, in the pr set of
+$DOCKER_VERSIONS."
     describe "$WORK/body" "$title" "$body" <<EOF
-A new release of Docker Engine $major: $new. This moves the \`$set\` line of \`$DOCKER_VERSIONS\` from $old to $new.
+A new minor version of Docker Engine $major: $new. This moves the \`pr\` line of \`$DOCKER_VERSIONS\` from $old to $new.
 
 Release notes: https://docs.docker.com/engine/release-notes/$major/
 EOF
@@ -209,20 +230,24 @@ EOF
 
 # --- containerd, buildx, compose ---
 
+# Bumps component $1, package $2, release notes at $3, for a new series at level $4 (see series).
 bump_docker_component() {
-  local component=$1 package=$2 notes=$3 old new title body
+  local component=$1 package=$2 notes=$3 level=$4 old new title body
   old=$(awk -v c="$component" '!/^#/ && $1 == c { print $2; exit }' "$DOCKER_VERSIONS")
   new=$(docker_versions "$package" | newest)
   if [ -z "$old" ] || [ -z "$new" ]; then log "$component: no version found ($old, $new)"; return 0; fi
   [ "$(printf '%s\n%s\n' "$old" "$new" | newest)" = "$old" ] && return 0
+  [ "$(series "$old" "$level")" = "$(series "$new" "$level")" ] && { no_pr "$component" "$old" "$new"; return 0; }
   start_change
   awk -v c="$component" -v old="$old" -v new="$new" '!/^#/ && $1 == c && $2 == old { sub(old, new) } { print }' \
     "$WORK/tree/$DOCKER_VERSIONS" >"$WORK/versions" && cp "$WORK/versions" "$WORK/tree/$DOCKER_VERSIONS"
-  title="CI: test $package $new"
+  title="CI: test $package $new (a new $level version)"
   body="$package $new in place of $old, with every Docker in the pr and older sets
 of $DOCKER_VERSIONS."
   describe "$WORK/body" "$title" "$body" <<EOF
-A new release of Docker's \`$package\` package: $new. This moves the \`$component\` line of \`$DOCKER_VERSIONS\` from $old to $new, which every Docker in the \`pr\` and \`older\` sets is installed with.$([ "${old%%.*}" != "${new%%.*}" ] && printf '\n\nA new major version: check its release notes for changes that affect RunCVM.')
+A new release of Docker's \`$package\` package: $new. This moves the \`$component\` line of \`$DOCKER_VERSIONS\` from $old to $new, which every Docker in the \`pr\` and \`older\` sets is installed with.
+
+A new $level version: check its release notes for changes that affect RunCVM.
 
 Release notes: $notes
 EOF
@@ -255,6 +280,10 @@ bump_podman() {
     fi
     if [ -z "$old" ] || [ -z "$new" ]; then log "podman $series: no version found ($old, $new)"; continue; fi
     [ "$(printf '%s\n%s\n' "$old" "$new" | newest)" = "$old" ] && continue
+    if [ "$kind" != upstream ] || [ "$(series "$old" minor)" = "$(series "$new" minor)" ]; then
+      no_pr "podman $series" "$old" "$new"
+      continue
+    fi
     start_change
     for arch in amd64 arm64; do
       curl -fsSL -o "$WORK/podman-$arch.tar.gz" \
@@ -375,9 +404,9 @@ step() {
 }
 
 step bump_docker
-step bump_docker_component containerd containerd.io https://github.com/containerd/containerd/releases
-step bump_docker_component buildx docker-buildx-plugin https://github.com/docker/buildx/releases
-step bump_docker_component compose docker-compose-plugin https://github.com/docker/compose/releases
+step bump_docker_component containerd containerd.io https://github.com/containerd/containerd/releases minor
+step bump_docker_component buildx docker-buildx-plugin https://github.com/docker/buildx/releases major
+step bump_docker_component compose docker-compose-plugin https://github.com/docker/compose/releases major
 step bump_podman
 step bump_aports aports APORTS_REF ALPINE_VERSION main/seabios main/dnsmasq main/dropbear community/virtiofsd
 step bump_aports aports-kernel APORTS_KERNEL_REF ALPINE_KERNEL_VERSION main/mkinitfs
