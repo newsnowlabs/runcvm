@@ -21,6 +21,9 @@ RUNCVM_JQ=$RUNCVM/usr/bin/jq
 MNT=/runcvm
 REPO=${REPO:-newsnowlabs/runcvm}
 
+# How long docker_restart waits for dockerd to answer after it restarts dockerd, in seconds
+DOCKERD_RESTART_TIMEOUT=120
+
 log() {
     echo "$@"
 }
@@ -79,7 +82,7 @@ docker_restart() {
   # - With systemd, run: systemctl restart docker
   # - On GitHub Codespaces, run: sudo killall dockerd && sudo /usr/local/share/docker-init.sh
 
-  local cmd init
+  local cmd init status deadline
   
   init=$(ps -o comm,pid 1 | grep ' 1$' | awk '{print $1}')
 
@@ -108,10 +111,21 @@ docker_restart() {
     if [ "$yesno" != "${yesno#[Yy]}" ] || [ -z "$yesno" ]; then
       log "    - Restarting dockerd with: $cmd"
       sh -c "$cmd" 2>&1 | sed 's/^/      - /'
+      status=${PIPESTATUS[0]}
 
-      # Wait for dockerd to restart
-      log "    - Waiting for dockerd to restart ..."
-      while ! docker ps >/dev/null 2>&1; do
+      # Wait for dockerd to answer, up to DOCKERD_RESTART_TIMEOUT seconds. A failed restart
+      # command does not end the wait at once, as systemd can restart dockerd by itself.
+      log "    - Waiting up to $DOCKERD_RESTART_TIMEOUT seconds for dockerd to restart ..."
+      deadline=$((SECONDS + DOCKERD_RESTART_TIMEOUT))
+      until docker ps >/dev/null 2>&1; do
+        if [ $SECONDS -ge $deadline ]; then
+          log "    - Error: dockerd did not answer within $DOCKERD_RESTART_TIMEOUT seconds (restart command exit status $status)"
+          if [ "$init" = "systemd" ]; then
+            systemctl status docker --no-pager 2>&1 | sed 's/^/      /'
+            journalctl -u docker -n 30 --no-pager 2>&1 | sed 's/^/      /'
+          fi
+          exit 1
+        fi
         sleep 0.5
       done
       log "    - Restarted dockerd successfully"
