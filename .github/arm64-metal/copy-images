@@ -1,0 +1,30 @@
+#!/bin/bash
+# Runs on an arm64 metal host (see launch), over SSH: copies Docker's tagged images into the
+# storage of the Podman that PODMAN runs (e.g. podman or /usr/local/sbin/podman-6.2.0).
+#
+# Usage: copy-images PODMAN
+#
+# Each Podman has image storage of its own, and every engine runs from the host's one public
+# address. So before a Podman's tests, run-engines copies Docker's images into that Podman's
+# storage, and Docker Hub sees one pull of each image, not one for each engine: its rate limit
+# for anonymous pulls otherwise refuses the last engine's. An image that fails to copy is pulled
+# as usual when a test needs it.
+#
+# Each image goes under its full name (e.g. docker.io/library/alpine), the name that Podman
+# resolves a short name to. 'podman load' would name a short name localhost/<name>.
+
+podman=$1
+n=0 failed=0
+images=$(sudo docker images --format '{{.Repository}}:{{.Tag}}') ||
+  { echo "Cannot list Docker's images"; exit 1; }
+for image in $images; do
+  case "$image" in *'<none>'*) continue ;; esac
+  first=${image%%/*}
+  case "$image" in
+    */*) case "$first" in *.*|*:*|localhost) full=$image ;; *) full=docker.io/$image ;; esac ;;
+    *) full=docker.io/library/$image ;;
+  esac
+  if sudo "$podman" pull -q "docker-daemon:$full" >/dev/null; then n=$((n+1)); else failed=$((failed+1)); fi
+done
+echo "Copied $n images from Docker to $podman ($failed failed)"
+[ "$failed" = 0 ]
