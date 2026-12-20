@@ -82,7 +82,7 @@ docker_restart() {
   # - With systemd, run: systemctl restart docker
   # - On GitHub Codespaces, run: sudo killall dockerd && sudo /usr/local/share/docker-init.sh
 
-  local cmd init status deadline limit out
+  local cmd init status deadline limit out yesno
   
   init=$(ps -o comm,pid 1 | grep ' 1$' | awk '{print $1}')
 
@@ -106,7 +106,19 @@ docker_restart() {
 
   if [ -n "$cmd" ]; then
     log "    - Preparing to run: $cmd"
-    read -p "    - Run this? (Y/n): " yesno
+    # The answer comes from the terminal. Under 'curl ... | sh', standard input is the script
+    # itself, so a read from it would take the script's next line. With no terminal, as in CI,
+    # the answer is yes.
+    yesno=
+    if [ -t 0 ]; then
+      printf '    - Run this? (Y/n): '
+      read -r yesno
+    elif (: </dev/tty) 2>/dev/null; then
+      printf '    - Run this? (Y/n): '
+      read -r yesno </dev/tty
+    else
+      log "    - No terminal to ask: running it"
+    fi
 
     if [ "$yesno" != "${yesno#[Yy]}" ] || [ -z "$yesno" ]; then
       # The restart command and the wait for dockerd to answer share one deadline,
