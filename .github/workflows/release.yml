@@ -18,23 +18,25 @@
 #    preinstalled (tests/env/build.sh). It never includes Claude Code.
 #
 # What runs, and when. Each starts the same jobs, for a tag that starts 'v' and a digit:
-# - A tag pushed (e.g. 'git push origin v2.0.0-pre10'). This publishes images without a GitHub
-#   release, which would notify the repository's watchers; a release can follow, from the same tag.
-#   GitHub starts no run for a tag at a commit whose message contains '[skip ci]' (or another of
-#   GitHub's skip instructions); start the run by hand for such a tag.
-# - A release published on GitHub, for its tag. If a run for the same tag, started by the tag's
-#   push or by hand, is waiting, running or passed, this run builds nothing: a release that creates
-#   its tag starts both runs, and the images come from the first. A failed run does not count, so
-#   that publishing the release tries again.
-# - By hand (workflow_dispatch), run on the tag (e.g. 'gh workflow run release.yml --ref v2.0.0').
+# - A tag created (e.g. by 'git push origin v2.0.0-pre10', or by a release made in GitHub's web
+#   page with a new tag). The run starts on GitHub's 'create' event, not 'push': GitHub applies
+#   skip instructions such as '[skip ci]' in the tagged commit's message to 'push' events only, so
+#   a release tag starts its run whatever that message says. GitHub sends 'create' for each new
+#   branch too, and for no tag when more than three are pushed at once. A run for a branch, or for
+#   a tag that does not start 'v', runs no job; the plan job fails for a tag that starts 'v' but
+#   not 'v' and a digit.
+# - By hand (workflow_dispatch), run on the tag (e.g. 'gh workflow run release.yml --ref v2.0.0'),
+#   e.g. to try a failed run again.
 #
-# The channel tag:
+# A GitHub release starts no run. Publish its notes after the run has published the images: the
+# run's publish step makes them public, and the notes announce them to the repository's watchers.
+#
+# The channel tag, from the tag's form:
 # - A tag ending '-test' and digits (e.g. v2.0.0-pre10-test1): none. Such a tag tests this
 #   workflow: it publishes <tag>, and test-l1 as <tag> and sha-<commit>, and moves no channel tag.
 #   Afterwards, delete the git tag, <tag> on both registries, test-l1:<tag>, and staging:<tag>. A
 #   release on the same commit replaces test-l1:sha-<commit>.
-# - A release: 'next' if GitHub marks it a pre-release, else 'latest'.
-# - Otherwise, from the tag: 'latest' for vX.Y.Z; 'next' for a tag with a suffix (e.g. v2.0.0-pre10).
+# - 'latest' for vX.Y.Z; 'next' for a tag with another suffix (e.g. v2.0.0-pre10).
 #
 # Credentials: pushes to ghcr.io use the job's GITHUB_TOKEN (packages: write). Pushes to Docker Hub
 # use DOCKERHUB_USERNAME and DOCKERHUB_RELEASE_TOKEN, a token with write access, which is a secret
@@ -46,45 +48,41 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*']
-  release:
-    types: [published]
+  create:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
-  TAG: ${{ github.event.release.tag_name || github.ref_name }}
+  TAG: ${{ github.ref_name }}
   STAGING: ghcr.io/newsnowlabs/runcvm/staging
   DOCKERHUB_REPO: newsnowlabs/runcvm
   GHCR_REPO: ghcr.io/newsnowlabs/runcvm
 
 # One release run per tag at a time; a second run for the same tag waits rather than cancelling.
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   plan:
     name: GH · plan
-    if: github.repository == 'newsnowlabs/runcvm'
+    # The 'create' event has no filters of its own: run only for a tag that starts 'v'. Every other
+    # job needs this one, so none runs where it does not.
+    if: >-
+      github.repository == 'newsnowlabs/runcvm' &&
+      (github.event_name != 'create' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      actions: read
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
-      build: ${{ steps.plan.outputs.build }}
     steps:
-      - name: Choose the channel tag, and whether to build
+      - name: Choose the channel tag
         id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           case "$TAG" in
             v[0-9]*) ;;
@@ -95,36 +93,17 @@ jobs:
           fi
           if [[ "$TAG" =~ -test[0-9]+$ ]]; then
             channel=none
-          elif [ "$EVENT" = release ]; then
-            [ "$PRERELEASE" = true ] && channel=next || channel=latest
           elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             channel=latest
           else
             channel=next
           fi
-          build=true
-          if [ "$EVENT" = release ]; then
-            # The push run that a release's new tag starts can be created a few seconds after
-            # this run.
-            sleep 30
-            runs=$(for event in push workflow_dispatch; do
-              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=$event&per_page=100" \
-                --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")
-                       | select(.status != \"completed\" or .conclusion == \"success\") | .html_url] | .[]"
-            done)
-            if [ -n "$runs" ]; then
-              build=false
-              echo "Runs for the tag $TAG, started by its push or by hand, build its images: $runs" | tee -a "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-          echo "Tag $TAG, channel tag $channel, build $build" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Tag $TAG, channel tag $channel" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "channel=$channel" >>"$GITHUB_OUTPUT"
-          echo "build=$build" >>"$GITHUB_OUTPUT"
 
   build:
     name: GH · ${{ matrix.arch }} · build
     needs: plan
-    if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: true
       matrix:
