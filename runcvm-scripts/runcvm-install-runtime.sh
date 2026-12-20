@@ -21,6 +21,9 @@ RUNCVM_JQ=$RUNCVM/usr/bin/jq
 MNT=/runcvm
 REPO=${REPO:-newsnowlabs/runcvm}
 
+# How long docker_restart allows for the restart command and for dockerd to answer, in seconds
+DOCKERD_RESTART_TIMEOUT=120
+
 log() {
     echo "$@"
 }
@@ -79,7 +82,7 @@ docker_restart() {
   # - With systemd, run: systemctl restart docker
   # - On GitHub Codespaces, run: sudo killall dockerd && sudo /usr/local/share/docker-init.sh
 
-  local cmd init
+  local cmd init status deadline limit out yesno
   
   init=$(ps -o comm,pid 1 | grep ' 1$' | awk '{print $1}')
 
@@ -103,16 +106,51 @@ docker_restart() {
 
   if [ -n "$cmd" ]; then
     log "    - Preparing to run: $cmd"
-    read -p "    - Run this? (Y/n): " yesno
+    # The answer comes from the terminal. Under 'curl ... | sh', standard input is the script
+    # itself, so a read from it would take the script's next line. With no terminal, as in CI,
+    # the answer is yes.
+    yesno=
+    if [ -t 0 ]; then
+      printf '    - Run this? (Y/n): '
+      read -r yesno
+    elif (: </dev/tty) 2>/dev/null; then
+      printf '    - Run this? (Y/n): '
+      read -r yesno </dev/tty
+    else
+      log "    - No terminal to ask: running it"
+    fi
 
     if [ "$yesno" != "${yesno#[Yy]}" ] || [ -z "$yesno" ]; then
+      # The restart command and the wait for dockerd to answer share one deadline,
+      # DOCKERD_RESTART_TIMEOUT seconds from now. Where the host has 'timeout', the restart
+      # command and each 'docker ps' run under it, as a service with no start timeout of its own
+      # can leave the command waiting for ever, and a dockerd that does not answer can leave
+      # 'docker ps' waiting. A failed restart command does not end the wait at once, as the
+      # service manager can restart dockerd by itself. The installer runs under any POSIX sh,
+      # so the clock is 'date +%s'.
+      deadline=$(( $(date +%s) + DOCKERD_RESTART_TIMEOUT ))
+      limit=
+      command -v timeout >/dev/null 2>&1 && limit="timeout $DOCKERD_RESTART_TIMEOUT"
       log "    - Restarting dockerd with: $cmd"
-      sh -c "$cmd" 2>&1 | sed 's/^/      - /'
+      out=$($limit sh -c "$cmd" 2>&1)
+      status=$?
+      [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/      - /'
+      # 'timeout' exits with status 124 (GNU) or 143 (busybox) when it stops the command
+      case "$limit:$status" in
+        ?*:124|?*:143) log "    - The restart command did not finish within $DOCKERD_RESTART_TIMEOUT seconds" ;;
+      esac
 
-      # Wait for dockerd to restart
-      log "    - Waiting for dockerd to restart ..."
-      while ! docker ps >/dev/null 2>&1; do
-        sleep 0.5
+      [ "$(date +%s)" -lt "$deadline" ] && log "    - Waiting up to $(( deadline - $(date +%s) )) more seconds for dockerd to answer ..."
+      until ${limit:+timeout 10} docker ps >/dev/null 2>&1; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+          log "    - Error: dockerd did not answer within $DOCKERD_RESTART_TIMEOUT seconds (restart command exit status $status)"
+          if [ "$init" = "systemd" ]; then
+            systemctl status docker --no-pager 2>&1 | sed 's/^/      /'
+            journalctl -u docker -n 30 --no-pager 2>&1 | sed 's/^/      /'
+          fi
+          exit 1
+        fi
+        sleep 1
       done
       log "    - Restarted dockerd successfully"
 
