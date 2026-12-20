@@ -631,24 +631,17 @@ case "${RUNCVM_SHUTDOWN:-auto}" in
 esac
 echo "$shutdown_mode" >/.runcvm/state/shutdown
 
-# Make directory for dropbear host keys and public/private keypair
-mkdir -p /.runcvm/dropbear
+# Make directory for dropbear host keys and public/private keypair. Dropbear refuses an
+# authorized_keys file in a directory that others can write to, and the mode mkdir gives depends on
+# the umask, which some kernels' initramfses leave at 0.
+mkdir -p /.runcvm/dropbear && chmod 700 /.runcvm/dropbear
 
 # Create dropbear RSA public/private key pair
 KEY_PUBLIC=$(dropbearkey -t rsa -s 2048 -f /.runcvm/dropbear/key 2>/dev/null | grep ^ssh | cut -d' ' -f2)
 
-# Create json for dropbear EPKA module
-cat <<_EOE_ >/.runcvm/dropbear/epka.json && chmod 400 /.runcvm/dropbear/epka.json
-[
-    {
-        "user": "root",
-        "keytype": "ssh-rsa",
-        "key": "$KEY_PUBLIC",
-        "options":"no-X11-forwarding",
-        "comments": ""
-    }
-]
-_EOE_
+# The only key dropbear accepts: its patched build reads /.runcvm/dropbear/authorized_keys, not the
+# image's ~/.ssh/authorized_keys
+echo "no-X11-forwarding ssh-rsa $KEY_PUBLIC" >/.runcvm/dropbear/authorized_keys && chmod 400 /.runcvm/dropbear/authorized_keys
 
 # Load choice of console device
 read -r CONSOLE_DEVICE </.runcvm/console
@@ -671,7 +664,7 @@ if [ "$RUNCVM_INIT" = "1" ]; then
 null::sysinit:$RUNCVM_GUEST/sbin/runcvm-exit-watcher /.runcvm/state/workload.pid /.runcvm/exitcode /.runcvm/state/exit-watcher.ready /.runcvm/state/exit-watcher.done
 $CONSOLE_DEVICE::respawn:-$RUNCVM_GUEST/scripts/runcvm-vm-start-wrapper
 null::respawn:$RUNCVM_GUEST/scripts/runcvm-vm-qemu-ga
-null::respawn:$RUNCVM_GUEST/usr/sbin/dropbear -REF -j -k -p $SSHD_PORT -A $RUNCVM_GUEST/usr/lib/dropbear/libepka_file.so,/.runcvm/dropbear/epka.json -P /.runcvm/dropbear/dropbear.pid
+null::respawn:$RUNCVM_GUEST/usr/sbin/dropbear -REF -j -k -p $SSHD_PORT -P /.runcvm/dropbear/dropbear.pid
 null::ctrlaltdel:$RUNCVM_GUEST/bin/poweroff
 null::restart:$RUNCVM_GUEST/bin/poweroff
 null::shutdown:$RUNCVM_GUEST/scripts/runcvm-vm-shutdown
@@ -704,11 +697,11 @@ else
   start_daemon $RUNCVM_GUEST/scripts/runcvm-vm-qemu-ga
 
   # Run dropbear SSH server, needed to support 'docker exec'.
-  # It accepts only RunCVM's own key (via the EPKA plugin), and has no password logins; -j and -k
-  # disable port forwarding. It runs commands with RunCVM's bash, and its sessions inherit its
-  # environment, so it starts with an empty one: variables from the image, such as BASH_ENV,
-  # would otherwise reach that bash.
-  start_daemon busybox env -i $RUNCVM_GUEST/usr/sbin/dropbear -REF -j -k -p $SSHD_PORT -A $RUNCVM_GUEST/usr/lib/dropbear/libepka_file.so,/.runcvm/dropbear/epka.json -P /.runcvm/dropbear/dropbear.pid
+  # It accepts only RunCVM's own key (in /.runcvm/dropbear/authorized_keys), and has no password
+  # logins; -j and -k disable port forwarding. It runs commands with RunCVM's bash, and its
+  # sessions inherit its environment, so it starts with an empty one: variables from the image,
+  # such as BASH_ENV, would otherwise reach that bash.
+  start_daemon busybox env -i $RUNCVM_GUEST/usr/sbin/dropbear -REF -j -k -p $SSHD_PORT -P /.runcvm/dropbear/dropbear.pid
 
   # Run init from the image
   # Pipe input/output from/to console device

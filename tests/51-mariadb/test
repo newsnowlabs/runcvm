@@ -3,7 +3,7 @@
 # Load framework functions (vm_opts); the cleanup functions below replace its own
 . ../framework.sh
 
-NODE=51-mariadb
+NODE=$(unique 51-mariadb)
 
 nodes() {
   echo $NODE-mysqld $NODE-mysql
@@ -33,8 +33,6 @@ _cleanup() {
     docker rmi $IMAGE
     echo
   fi
-  
-  rm -f /tmp/iid
   
   if [ "$(networks)" != "" ]; then
     echo "> ($h) Cleaning up networks ..."
@@ -72,13 +70,13 @@ cleanup
 
 echo "> ($h) Creating network $NODE-network ..."
 docker network rm $(networks) 2>/dev/null || true
-docker network create $NODE-network
+docker network create $(labels) $NODE-network
 
 # Launch a mariadb VM using RunCVM, with 1 CPU and 1G of memory unless the runner gives a size
 # (--vm-cpus, --vm-memory): vm_opts follows those defaults, so that Docker takes its values.
 # Nothing outside the VM changes its files, so it suits any cache policy the runner gives.
 echo "> ($h) Launch RunCVM mariadb server as $NODE-mysqld ..."
-docker run --runtime=${RUNTIME:-runcvm} --cpus=1 --memory=1G $(vm_opts) -d --rm --name=$NODE-mysqld --hostname=$NODE-mysqld --network=$NODE-network --env=MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb
+docker run $(labels) --runtime=${RUNTIME:-runcvm} --cpus=1 --memory=1G $(vm_opts) -d --rm --name=$NODE-mysqld --hostname=$NODE-mysqld --network=$NODE-network --env=MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb
 
 echo "> ($h) Monitoring mariadb logs ..."
 docker logs -f -t -n 0 $NODE-mysqld &
@@ -93,7 +91,7 @@ if [ "$RUNCVM_TEST_ACCEL" = "tcg" ]; then WAIT=600; else WAIT=40; fi
 # image, which includes the mariadb client, so that the test does not depend on installing a
 # client from the internet at run time.
 echo "> ($h) Launching a standard container as client $NODE-mysql ..."
-docker run -d --rm --runtime=runc --network=$NODE-network --name=$NODE-mysql --hostname=$NODE-mysql --entrypoint=sleep mariadb infinity
+docker run -d --rm $(labels) --runtime=runc --network=$NODE-network --name=$NODE-mysql --hostname=$NODE-mysql --entrypoint=sleep mariadb infinity
 
 # Run the mariadb client in the client container against the mariadb VM, with the given arguments
 mariadb_client() {
