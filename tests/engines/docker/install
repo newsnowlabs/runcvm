@@ -1,0 +1,98 @@
+#!/bin/bash
+# Installs Docker Engine for the integration tests, on Ubuntu, replacing any Docker or Moby
+# packages already installed, and starts it.
+#
+# Usage:
+#   install <version>          Docker <version> (e.g. 28.5.2) from Docker's apt repository
+#   install ubuntu             Ubuntu's docker.io package, with its buildx and compose
+#   install --pr               the Docker in the pr set of the versions file
+#   install --list [--set S]   print the Docker versions in the versions file (in set S), one per
+#                              line
+#
+# docker-ce and docker-ce-cli are installed at the version given, and containerd.io and Docker's
+# buildx and compose plugins at the versions file's containerd, buildx and compose versions.
+
+set -eo pipefail
+
+DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+VERSIONS="$DIR/versions"
+
+# Prints the repository's newest package version of package $1 at version $2, e.g. for docker-ce
+# and 28.5.2, 5:28.5.2-1~ubuntu.24.04~noble.
+package() {
+  apt-cache madison "$1" | awk -v v="$2" '{ p = $3; sub(/^[0-9]+:/, "", p); split(p, a, "-"); if (a[1] == v && !found) { print $3; found = 1 } }'
+}
+
+# Removes those of the packages given that are installed. apt-get remove removes nothing if it does
+# not know one of the names.
+remove() {
+  local installed
+  mapfile -t installed < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$@" 2>/dev/null | awk '$1 == "ii" { print $2 }')
+  [ "${#installed[@]}" = 0 ] || apt-get remove -y -qq "${installed[@]}" >/dev/null
+}
+
+# Prints the Docker versions in the versions file, in set $1 if given.
+list() {
+  awk -v set="$1" '!/^#/ && $1 == "docker" && (set == "" || $3 == set) { print $2 }' "$VERSIONS"
+}
+
+# Prints the versions file's version of component $1 (containerd, buildx or compose).
+component() {
+  awk -v c="$1" '!/^#/ && $1 == c { print $2; exit }' "$VERSIONS"
+}
+
+case "$1" in
+  --list)
+    [ "$2" = --set ] && [ -n "$3" ] && { list "$3"; exit 0; }
+    [ -z "$2" ] && { list; exit 0; }
+    echo "install: usage: install --list [--set <set>]" >&2
+    exit 2
+    ;;
+  --pr) version=$(list pr | sed -n 1p) ;;
+  ''|-*) echo "install: usage: install <version>|ubuntu|--pr|--list [--set <set>]" >&2; exit 2 ;;
+  *) version=$1 ;;
+esac
+
+[ "$(id -u)" = 0 ] || { echo "install: must run as root" >&2; exit 1; }
+# shellcheck source=/dev/null
+. /etc/os-release
+[ "$ID" = ubuntu ] || { echo "install: needs Ubuntu (this is $ID)" >&2; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+
+# Docker and Moby packages that another Docker install may have left (e.g. a runner image's).
+# Not containerd or runc, on which other packages (e.g. Podman) can depend: apt replaces them only
+# where the packages installed below conflict with them.
+remove docker.io docker-buildx docker-compose-v2 docker-ce docker-ce-cli \
+  moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc
+
+apt-get update -qq
+if [ "$version" = ubuntu ]; then
+  # Docker's packages that Ubuntu's replace: containerd.io conflicts with Ubuntu's containerd, which
+  # docker.io needs, and apt does not remove it by itself; docker-buildx-plugin and
+  # docker-compose-plugin have the same plugin files as docker-buildx and docker-compose-v2.
+  remove containerd.io docker-buildx-plugin docker-compose-plugin
+  apt-get install -y -qq docker.io docker-buildx docker-compose-v2
+else
+  apt-get install -y -qq ca-certificates curl
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
+    >/etc/apt/sources.list.d/docker.list
+  apt-get update -qq
+  pkg=$(package docker-ce "$version")
+  [ -n "$pkg" ] || { echo "install: Docker $version is not in Docker's repository for Ubuntu $VERSION_CODENAME" >&2; exit 1; }
+  packages=("docker-ce=$pkg" "docker-ce-cli=$pkg")
+  for c in containerd:containerd.io buildx:docker-buildx-plugin compose:docker-compose-plugin; do
+    v=$(component "${c%%:*}")
+    [ -n "$v" ] || { echo "install: the versions file gives no ${c%%:*} version" >&2; exit 1; }
+    p=$(package "${c#*:}" "$v")
+    [ -n "$p" ] || { echo "install: ${c#*:} $v is not in Docker's repository for Ubuntu $VERSION_CODENAME" >&2; exit 1; }
+    packages+=("${c#*:}=$p")
+  done
+  apt-get install -y -qq --allow-downgrades "${packages[@]}"
+fi
+
+systemctl enable --now docker
+systemctl restart docker
+docker version --format 'Docker: client {{.Client.Version}}, server {{.Server.Version}}'
