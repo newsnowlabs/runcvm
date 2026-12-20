@@ -16,9 +16,12 @@
 #   mirrored at once rather than at the next nightly run.
 # - By hand (workflow_dispatch), e.g. to populate the namespace for the first time.
 #
-# One-time setup, the first time an image is mirrored: its ghcr.io package is created private, so
-# make it public in the repository's package settings, so that the tests (and anyone) can pull it
-# without authenticating.
+# Visibility: this workflow creates each mirror package with GITHUB_TOKEN. GitHub then gives this
+# repository the admin role on the package, and the package takes the repository's visibility,
+# which is public, so the tests (and anyone) can pull it without authenticating. A package that a
+# person creates by pushing with their own login is private, and this workflow cannot push to it,
+# until someone makes it public and adds this repository under "Manage Actions access" in the
+# package's settings.
 name: Mirror images
 
 on:
