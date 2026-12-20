@@ -3,14 +3,20 @@
 # turn, over SSH, and copies each engine's results to the runner as soon as that engine's tests
 # end. So if the host is lost, only the results of the engine that was running are lost.
 #
-# Usage: run-engines run ENGINE...
+# Usage: run-engines login ENGINE...
+#        run-engines run ENGINE...
 #        run-engines fetch ENGINE...
 #
+#   login  log the host's Docker and each Podman ENGINE in to Docker Hub, with the host's
+#          checkout of .github/dockerhub-login. The token goes on the SSH connection's stdin, so
+#          that it is on no command line, and not in the host's user data, which the host and the
+#          AWS API can read. If the login fails, pulls stay anonymous.
 #   run    for each ENGINE whose results are not on the runner yet: copy Docker's images into a
 #          Podman's storage (copy-images), run the tests in shards (run-shards), and copy the
 #          results to RESULTS/<engine>. Every engine runs, whatever the outcome of the one
 #          before. If the host stops answering SSH, it stops, and writes RESULTS/<engine>/not-run
-#          for that engine and each one after it.
+#          for that engine and each one after it. Under GitHub Actions, it then sets the step
+#          output lost to true.
 #   fetch  copy to the runner the results of each ENGINE that the host has and the runner does
 #          not: e.g. those of an engine that a step timeout stopped.
 #
@@ -25,6 +31,7 @@
 #   KNOWN_HOSTS    the SSH known-hosts file   (default ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/arm64-metal-known-hosts)
 #   SHARDS         the number of shards                                             (default 8)
 #   TESTS          tests/run's arguments, split into words                  (default --tier core)
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN  login: the Docker Hub account and its access token
 #
 # Exit status: 0 if every engine's tests passed; 1 if any failed, or their results could not be
 # copied; 3 if the host stopped answering SSH, with RESULTS/<engine>/not-run for each engine
@@ -60,6 +67,20 @@ fetch() {
     : >"$RESULTS/$e/fetched"
 }
 
+do_login() {
+  local e podmans=()
+  for e in "$@"; do
+    case "$e" in
+      docker) ;;
+      podman) podmans+=(podman) ;;
+      *) podmans+=("/usr/local/sbin/$e") ;;
+    esac
+  done
+  printenv DOCKERHUB_TOKEN | host DOCKERHUB_USERNAME="$(printf %q "${DOCKERHUB_USERNAME:-}")" \
+    runcvm/.github/dockerhub-login "${podmans[@]}" ||
+    echo '::warning::Docker Hub login failed: pulls are anonymous'
+}
+
 # lost ENGINE...: record that each ENGINE without results on the runner has none, as the host
 # stopped answering.
 lost() {
@@ -69,6 +90,7 @@ lost() {
     mkdir -p "$RESULTS/$e"
     echo "no results: the host stopped answering SSH before the engine's results were copied" >"$RESULTS/$e/not-run"
   done
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "lost=true" >>"$GITHUB_OUTPUT"
 }
 
 do_run() {
@@ -128,7 +150,8 @@ do_fetch() {
 set -o pipefail
 cmd=${1:-}; shift
 case "$cmd" in
+  login) do_login "$@" ;;
   run) do_run "$@" ;;
   fetch) do_fetch "$@" ;;
-  *) echo "usage: $0 {run|fetch} ENGINE..." >&2; exit 2 ;;
+  *) echo "usage: $0 {login|run|fetch} ENGINE..." >&2; exit 2 ;;
 esac
