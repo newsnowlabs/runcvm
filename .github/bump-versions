@@ -25,7 +25,7 @@
 #
 # Each new version has one pull request, from branch bump/<component>-<version>, and never a
 # second: if a pull request from that branch exists, open, closed or merged, nothing happens for
-# that version. Closing a pull request unmerged so skips its version. A pull request for a newer
+# that version. So closing a pull request unmerged skips its version. A pull request for a newer
 # version of a component closes the component's open pull requests for older versions.
 #
 # Environment:
@@ -33,7 +33,7 @@
 #                 workflow's GITHUB_TOKEN, whose pull requests start no CI
 #   BASE          the branch that changes start from, and that pull requests target (main)
 #   DRAFT         true: open the pull requests as drafts (false)
-# Needs bash 4 or later, git, gh, curl, jq, gpg and GNU sort, and runs in a clone of the
+# Needs bash 4 or later, git, gh, curl, gpg and GNU sort, and runs in a clone of the
 # repository.
 
 set -eo pipefail
@@ -241,7 +241,7 @@ podman_series() {
 }
 
 bump_podman() {
-  local releases series kind old new arch sha set title body major_row
+  local releases series kind old new arch sha set title body major_row bad=0
   releases=$(gh api "repos/$PODMAN_STATIC/releases?per_page=50" --jq '.[] | select(.prerelease | not) | .tag_name | ltrimstr("v")' |
     grep -E '^[0-9]+\.[0-9]+\.[0-9]+$')
   while read -r series kind; do
@@ -263,7 +263,7 @@ bump_podman() {
         "https://github.com/$PODMAN_STATIC/releases/download/v$new/podman-linux-$arch.tar.gz.asc"
       gpg --batch --quiet --status-fd 1 --verify "$WORK/podman-$arch.tar.gz.asc" "$WORK/podman-$arch.tar.gz" 2>/dev/null |
         grep "^\[GNUPG:\] VALIDSIG .* $PODMAN_KEY\$" >/dev/null ||
-        { log "podman $new $arch: the signature does not verify with key $PODMAN_KEY"; continue 2; }
+        { log "podman $new $arch: the signature does not verify with key $PODMAN_KEY"; bad=1; continue 2; }
       sha=$(sha256sum "$WORK/podman-$arch.tar.gz" | cut -d' ' -f1)
       awk -v old="$old" -v new="$new" -v arch="$arch" -v sha="$sha" '
         !/^#/ && $1 == old && $2 == arch { sub(old, new); sub($3, sha) } { print }
@@ -276,12 +276,14 @@ bump_podman() {
     title="CI: test static Podman $new"
     body="Static Podman $new in place of $old, in the $set set of $PODMAN_VERSIONS. The hashes are those of the archives that the project's signing key signs."
     describe "$WORK/body" "$title" "$body" <<EOF
-A new release of static Podman ($PODMAN_STATIC): $new. This moves the $old lines ($set set) of \`$PODMAN_VERSIONS\` to $new, with the archives' SHA-256 hashes. Both archives' signatures were checked against the project's signing key, $PODMAN_KEY.$([ "$kind" = upstream ] && [ "${new%%.*}" != "${old%%.*}" ] && printf '\n\nA new major version, for the upstream row: check its release notes for changes that affect RunCVM.')
+A new release of static Podman ($PODMAN_STATIC): $new. This moves the $old lines ($set set) of \`$PODMAN_VERSIONS\` to $new, with the archives' SHA-256 hashes. Both archives' signatures verify with the project's signing key, $PODMAN_KEY.$([ "$kind" = upstream ] && [ "${new%%.*}" != "${old%%.*}" ] && printf '\n\nA new major version, for the upstream row: check its release notes for changes that affect RunCVM.')
 
 Release: https://github.com/$PODMAN_STATIC/releases/tag/v$new
 EOF
     propose "podman-$series" "$new" "$title" ci:podman:all "$WORK/body"
   done < <(podman_series)
+  # A signature that does not verify fails the step, after the other series
+  [ "$bad" = 0 ]
 }
 
 # --- aports, aports-kernel ---
@@ -307,7 +309,7 @@ aports_recipe() {
 }
 
 bump_aports() {
-  local component=$1 arg=$2 version_arg=$3 branch old new path changes title body
+  local component=$1 arg=$2 version_arg=$3 branch old new path changes title body sha o n
   shift 3
   branch="$(awk -F= -v a="$version_arg" '$1 == "ARG " a { print $2; exit }' Dockerfile)-stable"
   old=$(awk -F= -v a="$arg" '$1 == "ARG " a { print $2; exit }' Dockerfile)

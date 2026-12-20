@@ -4,13 +4,13 @@
 # version has one pull request, ever: closing one unmerged skips its version. The pull
 # requests' own CI runs test the new versions.
 #
-# The pull requests come from a GitHub App installed on the repository, with the Contents and
-# Pull requests permissions (read and write), whose client ID the repository variable
-# VERSION_BUMP_APP_CLIENT_ID gives. Each run gets a token for the app through GitHub Actions'
-# OIDC, with no stored key: the app's workload federation policy permits only this workflow, in
-# this repository, on the default branch. The token expires after an hour. A pull request that the workflow's own
-# GITHUB_TOKEN opens starts no workflow, so its CI would not run. The repository variable
-# VERSION_BUMP_DRAFT, set to true, opens the pull requests as drafts.
+# The pull requests come from a GitHub App installed on the repository, with the Contents and Pull
+# requests permissions (read and write), whose client ID the repository variable
+# VERSION_BUMP_APP_CLIENT_ID gives. Each run gets a token for the app through GitHub Actions' OIDC,
+# with no stored key: the app's workload federation policy permits only this workflow, in this
+# repository, on the default branch. The token expires after an hour. A pull request that the
+# workflow's own GITHUB_TOKEN opens starts no workflow, so its CI would not run. The repository
+# variable VERSION_BUMP_DRAFT, set to true, opens the pull requests as drafts.
 #
 # By hand, dry_run prints each change and its pull request's description, and pushes nothing.
 name: Bump versions
