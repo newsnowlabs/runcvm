@@ -20,10 +20,12 @@
 # What runs, and when. Each starts the same jobs, for a tag that starts 'v' and a digit:
 # - A tag pushed (e.g. 'git push origin v2.0.0-pre10'). This publishes images without a GitHub
 #   release, which would notify the repository's watchers; a release can follow, from the same tag.
-# - A release published on GitHub, for its tag. If a run for a pushed tag of the same name is
-#   waiting, running or passed, this run builds nothing: a release that creates its tag starts both
-#   runs, and the images come from the first. A failed run does not count, so that publishing the
-#   release tries again.
+#   GitHub starts no run for a tag at a commit whose message contains '[skip ci]' (or another of
+#   GitHub's skip instructions); start the run by hand for such a tag.
+# - A release published on GitHub, for its tag. If a run for the same tag, started by the tag's
+#   push or by hand, is waiting, running or passed, this run builds nothing: a release that creates
+#   its tag starts both runs, and the images come from the first. A failed run does not count, so
+#   that publishing the release tries again.
 # - By hand (workflow_dispatch), run on the tag (e.g. 'gh workflow run release.yml --ref v2.0.0').
 #
 # The channel tag:
@@ -105,12 +107,14 @@ jobs:
             # The push run that a release's new tag starts can be created a few seconds after
             # this run.
             sleep 30
-            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=push&per_page=100" \
-              --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")
-                     | select(.status != \"completed\" or .conclusion == \"success\") | .html_url] | .[]")
+            runs=$(for event in push workflow_dispatch; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=$event&per_page=100" \
+                --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")
+                       | select(.status != \"completed\" or .conclusion == \"success\") | .html_url] | .[]"
+            done)
             if [ -n "$runs" ]; then
               build=false
-              echo "Runs for the pushed tag $TAG build its images: $runs" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "Runs for the tag $TAG, started by its push or by hand, build its images: $runs" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           fi
           echo "Tag $TAG, channel tag $channel, build $build" | tee -a "$GITHUB_STEP_SUMMARY"
