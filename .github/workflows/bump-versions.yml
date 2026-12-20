@@ -1,0 +1,78 @@
+# Weekly, and by hand: .github/bump-versions finds newer releases of the components whose
+# versions CI pins (Docker's packages, the static Podman builds, the aports commits that the
+# build checks out), and opens a pull request that moves a pin for a change of aports, and for
+# a new series of a component that the script names (.github/bump-versions). It logs other
+# newer releases, such as patch releases. A version that gets a pull request gets one, ever:
+# closing one unmerged skips its version. The pull requests' own CI runs test the new versions.
+#
+# The pull requests come from a GitHub App installed on the repository, with the Contents and Pull
+# requests permissions (read and write), whose client ID the repository variable
+# VERSION_BUMP_APP_CLIENT_ID gives. Each run gets a token for the app through GitHub Actions' OIDC,
+# with no stored key: the app's workload federation policy permits only this workflow, in this
+# repository, on the default branch. The token expires after an hour. A pull request that the
+# workflow's own GITHUB_TOKEN opens starts no workflow, so its CI would not run. The repository
+# variable VERSION_BUMP_DRAFT, set to true, opens the pull requests as drafts.
+#
+# By hand, dry_run prints each change and its pull request's description, and pushes nothing.
+name: Bump versions
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: print the changes; push nothing and open no pull request
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  # The OIDC token, with which the app's token is made
+  id-token: write
+
+concurrency:
+  group: bump-versions
+
+jobs:
+  bump:
+    if: github.repository == 'newsnowlabs/runcvm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check the app's setting
+        if: inputs.dry_run != true
+        env:
+          CLIENT_ID: ${{ vars.VERSION_BUMP_APP_CLIENT_ID }}
+        run: |
+          [ -n "$CLIENT_ID" ] || { echo "::error::the variable VERSION_BUMP_APP_CLIENT_ID is not set"; exit 1; }
+      - name: Make the app's token
+        id: app
+        if: inputs.dry_run != true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.VERSION_BUMP_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: Bump versions
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          DRAFT: ${{ vars.VERSION_BUMP_DRAFT == 'true' }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            .github/bump-versions --dry-run
+          else
+            # The commits' author is the app's bot user.
+            id=$(gh api "/users/$APP_SLUG%5Bbot%5D" --jq .id)
+            git config user.name "$APP_SLUG[bot]"
+            git config user.email "$id+$APP_SLUG[bot]@users.noreply.github.com"
+            .github/bump-versions
+          fi

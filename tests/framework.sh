@@ -37,8 +37,6 @@ _cleanup() {
     log -n "Cleaning up networks ... "
     docker network rm $(networks) 2>&1
   fi
-
-  rm -f /tmp/iid
 }
 
 cleanup() {

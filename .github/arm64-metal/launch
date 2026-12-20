@@ -18,7 +18,8 @@
 #             id, region and address, and under GitHub Actions set them as step outputs
 #   wait      wait for the host at $IP to finish building and installing RunCVM, then print
 #             its setup log
-#   teardown  terminate run $RUN's host, revoke its SSH rule, and report its run time and cost
+#   teardown  record how run $RUN's host ended (see host_ends), terminate it if it is still up,
+#             revoke its SSH rule, and report its run time and cost
 #             (the instance's and the root volume's)
 #   reap      terminate group $GROUP's hosts past their expiry, and revoke its expired SSH rules
 #
@@ -70,6 +71,8 @@
 #   REGION         teardown: the run's region, saving a search of every region
 #   PRICE, VOLUME_PRICE  teardown: the instance's and the root volume's prices (USD/hour), as
 #                  launch gives them, for the cost it reports
+#   END_WAIT       teardown: seconds to wait for a state reason while a host shuts down
+#                  without one                                (default 0)
 #   REPO, REF      the GitHub repository and the ref or commit that the host builds
 #                  (default newsnowlabs/runcvm, main)
 #   PUBKEY         launch: the SSH public key the host accepts for user ubuntu  (required)
@@ -93,6 +96,7 @@ MIN_SCORE=${MIN_SCORE:-1}
 PRICE_CAP_PCT=${PRICE_CAP_PCT:-100}
 FALLBACK=${FALLBACK:-ondemand}
 MAX_MINUTES=${MAX_MINUTES:-120}
+END_WAIT=${END_WAIT:-0}
 ROOT_SIZE=${ROOT_SIZE:-100}
 LOCAL_ROOT_SIZE=${LOCAL_ROOT_SIZE:-30}
 ROOT_IOPS=${ROOT_IOPS:-16000}
@@ -421,7 +425,8 @@ write_userdata() {
   if [ "$PODMAN" = pr ]; then static_set="--set pr"; fi
   cat >"$UD" <<EOF
 #!/bin/bash
-# Builds and installs RunCVM at $REF, from $REPO, under the latest Docker release, with Podman
+# Builds and installs RunCVM at $REF, from $REPO, under the pinned Docker release (the pr set of
+# tests/engines/docker/versions at $REF, or else the latest release), with Podman
 # beside Docker as PODMAN ($PODMAN) gives.
 # Progress: /var/log/runcvm-setup.log; outcome: /var/log/runcvm-setup.done or .failed.
 exec >/var/log/runcvm-setup.log 2>&1
@@ -463,8 +468,20 @@ if [ -n "\$disks" ]; then
   chown ubuntu:ubuntu /home/ubuntu/runcvm
   df -h /mnt/local
 fi
+# The checkout first, for the pinned Docker's install script; then Docker, before Ubuntu's Podman,
+# so that Docker's packages replace no package that Podman needs.
+phase checkout
+sudo -u ubuntu git init -q /home/ubuntu/runcvm
+cd /home/ubuntu/runcvm
+sudo -u ubuntu git fetch -q --depth 1 https://github.com/$REPO.git $REF
+sudo -u ubuntu git checkout -q FETCH_HEAD
+sudo -u ubuntu git log -1 --format='%H %s'
 phase Docker
-curl -fsSL https://get.docker.com | sh
+if [ -x tests/engines/docker/install ]; then
+  tests/engines/docker/install --pr
+else
+  curl -fsSL https://get.docker.com | sh
+fi
 usermod -aG docker,kvm ubuntu
 ls -l /dev/kvm
 # Ubuntu's Podman, before RunCVM's installer, which registers RunCVM with Podman where Podman is
@@ -480,12 +497,6 @@ fi
 echo 1 >/proc/sys/vm/compact_memory
 sysctl -w vm.nr_hugepages=\$(( 1048576 / \$(awk '/^Hugepagesize:/ {print \$2}' /proc/meminfo) ))
 grep -E '^HugePages_(Total|Free)|^Hugepagesize' /proc/meminfo
-phase checkout
-sudo -u ubuntu git init -q /home/ubuntu/runcvm
-cd /home/ubuntu/runcvm
-sudo -u ubuntu git fetch -q --depth 1 https://github.com/$REPO.git $REF
-sudo -u ubuntu git checkout -q FETCH_HEAD
-sudo -u ubuntu git log -1 --format='%H %s'
 phase build
 ./build/build.sh --tag ci
 phase install
@@ -665,7 +676,66 @@ do_wait() {
   return 1
 }
 
-# Terminates the run's instances, and reports how long they ran, from launch to termination, and,
+# end_of STATE CODE: print, in words, how a host in state STATE with state reason CODE ended.
+# A running or pending host ends by the teardown's termination. A state reason names the cause
+# in any other state, as a spot interruption can stop a host as well as terminate it.
+end_of() {
+  case "$1:$2" in
+    pending:*|running:*) echo "terminated by teardown" ;;
+    *:Server.SpotInstanceTermination) echo "spot interruption" ;;
+    *:Client.InstanceInitiatedShutdown) echo "shut itself down" ;;
+    *:Client.UserInitiatedShutdown) echo "terminated through the API" ;;
+    stopping:|stopped:) echo "terminated by teardown, after it stopped with no state reason" ;;
+    *:) echo "$1, no state reason" ;;
+    *) echo "$1, $2" ;;
+  esac
+}
+
+# host_ends REGION: for each of run $RUN's instances in REGION, in any state, log and print how
+# it ended (end_of), with its state reason code, before the teardown terminates any. AWS lists a
+# terminated instance for about an hour, so this must run soon after the host ends.
+# Under GitHub Actions, sets the step output end to the end of a host that did not end by
+# teardown, e.g. "spot interruption" (with several such hosts, the last one's).
+# With END_WAIT, waits up to END_WAIT seconds for a state reason while an instance is shutting
+# down or stopping without one.
+host_ends() {
+  local r=$1 id state code type az life market end listed=0 rows waited=0
+  while :; do
+    if ! rows=$(aws --region "$r" ec2 describe-instances \
+                  --filters Name=tag:Project,Values="$PROJECT_TAG" Name=tag:Run,Values="$RUN" \
+                  --query 'Reservations[].Instances[].[InstanceId, State.Name, StateReason.Code, InstanceType, Placement.AvailabilityZone, InstanceLifecycle]' \
+                  --output text 2>&1); then
+      logrec region="$r" outcome=ended end="not known" detail="describe-instances failed: $rows"
+      echo "Could not read run $RUN's instances in $r: $rows"
+      return 0
+    fi
+    [ "$waited" -lt "$END_WAIT" ] && awk '($2 == "shutting-down" || $2 == "stopping") && $3 == "None" { f = 1 } END { exit !f }' <<<"$rows" ||
+      break
+    sleep 10; waited=$((waited + 10))
+  done
+  while read -r id state code type az life; do
+    [ -n "$id" ] && [ "$id" != None ] || continue
+    listed=1
+    [ "$code" = None ] && code=""
+    [ "$life" = spot ] && market=spot || market=ondemand
+    end=$(end_of "$state" "$code")
+    logrec region="$r" az="$az" type="$type" market="$market" id="$id" outcome=ended \
+      end="$end" state="$state" reason="${code:-none}"
+    echo "Host $id ($type in $az, $market): $end (state $state, reason ${code:-none})"
+    case "$end" in
+      "terminated by teardown") ;;
+      *) [ -n "${GITHUB_OUTPUT:-}" ] && echo "end=$end" >>"$GITHUB_OUTPUT" ;;
+    esac
+  done <<<"$rows"
+  # With REGION given, the run launched a host there.
+  if [ "$listed" = 0 ] && [ -n "${REGION:-}" ]; then
+    logrec region="$r" outcome=ended end="not listed" detail="AWS lists no instance for the run"
+    echo "AWS lists no instance for run $RUN in $r: its end is not known"
+  fi
+}
+
+# Records how the run's instances ended (host_ends), terminates those still up,
+# and reports how long they ran, from launch to termination, and,
 # given PRICE and VOLUME_PRICE (USD/hour), about what that cost, the instance's and the root
 # volume's; under GitHub Actions, also as the step output 'usage'.
 do_teardown() {
@@ -673,6 +743,7 @@ do_teardown() {
   [ -n "${REGION:-}" ] && REGIONS=$REGION
   resolve_regions
   for r in $REGIONS; do
+    host_ends "$r"
     rows=$(aws --region "$r" ec2 describe-instances \
       --filters Name=tag:Project,Values="$PROJECT_TAG" Name=tag:Run,Values="$RUN" \
                 Name=instance-state-name,Values=pending,running,stopping,stopped \
