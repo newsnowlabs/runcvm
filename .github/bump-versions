@@ -1,7 +1,7 @@
 #!/bin/bash
-# Finds newer releases of the components whose versions CI pins, and opens a pull request for
-# each new version, which moves its pin. The pull request's CI then tests the new version, and
-# merging it adopts the version.
+# Finds newer releases of the components whose versions CI pins. For a new series of a component,
+# and for a change of aports, it opens a pull request that moves the pin. The pull request's CI
+# then tests the new version, and merging it adopts the version.
 #
 # Usage: bump-versions [--dry-run]
 #   --dry-run   print each change and its diff; push nothing and open no pull request
@@ -18,15 +18,15 @@
 #                    table gives as <major>.x upstream, for a new <major>.<minor> of static
 #                    Podman: the archives' hashes, after their signatures are checked
 #   aports, aports-kernel
-#                    APORTS_REF and APORTS_KERNEL_REF in the Dockerfile, for each newer commit on
-#                    the Alpine stable branch that changes a recipe that the build checks out.
-#                    These pins set what the RunCVM image holds.
-# Other newer releases of Docker's packages and of static Podman, such as patch releases, get no
-# pull request: the script logs them. Docker's packages must be in the
-# repository for both amd64 and arm64.
+#                    APORTS_REF and APORTS_KERNEL_REF in the Dockerfile, at the newest commit on
+#                    the Alpine stable branch that changes a recipe that the build checks out, at
+#                    each run. These pins set what the RunCVM image holds.
+# Other newer releases get no pull request, and the script logs them: patch releases, newer
+# releases for the older set of Docker versions, and releases for static Podman's <major>.<minor>.x
+# row. Docker's packages must be in the repository for both amd64 and arm64.
 #
-# Each new version has one pull request, from branch bump/<component>-<version>, and never a
-# second: if a pull request from that branch exists, open, closed or merged, nothing happens for
+# Each version that gets a pull request has one, from branch bump/<component>-<version>, and never
+# a second: if a pull request from that branch exists, open, closed or merged, nothing happens for
 # that version. So closing a pull request unmerged skips its version. A pull request for a newer
 # version of a component closes the component's open pull requests for older versions.
 #
@@ -162,10 +162,9 @@ series() {
   if [ "$2" = minor ] || [ "${v[0]}" = 0 ]; then echo "${v[0]}.${v[1]}"; else echo "${v[0]}"; fi
 }
 
-# Logs a newer release $3 of component $1 that gets no pull request, as it is in the series of the
-# pinned version $2.
+# Logs a newer release $3 of component $1, pinned at $2, that gets no pull request.
 no_pr() {
-  log "$1: $3 is newer than $2, in the same series, so it gets no pull request"
+  log "$1: $3 is newer than $2, and gets no pull request"
 }
 
 # --- docker-<major> ---
