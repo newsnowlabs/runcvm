@@ -135,7 +135,10 @@ docker_restart() {
       out=$($limit sh -c "$cmd" 2>&1)
       status=$?
       [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/      - /'
-      [ "$status" = 124 ] && [ -n "$limit" ] && log "    - The restart command did not finish within $DOCKERD_RESTART_TIMEOUT seconds"
+      # 'timeout' exits with status 124 (GNU) or 143 (busybox) when it stops the command
+      case "$limit:$status" in
+        ?*:124|?*:143) log "    - The restart command did not finish within $DOCKERD_RESTART_TIMEOUT seconds" ;;
+      esac
 
       [ "$(date +%s)" -lt "$deadline" ] && log "    - Waiting up to $(( deadline - $(date +%s) )) more seconds for dockerd to answer ..."
       until ${limit:+timeout 10} docker ps >/dev/null 2>&1; do
