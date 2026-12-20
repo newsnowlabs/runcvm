@@ -1,8 +1,9 @@
 # Weekly, and by hand: .github/bump-versions finds newer releases of the components whose
 # versions CI pins (Docker's packages, the static Podman builds, the aports commits that the
-# build checks out), and opens a pull request for each new version, which moves its pin. Each
-# version has one pull request, ever: closing one unmerged skips its version. The pull
-# requests' own CI runs test the new versions.
+# build checks out), and opens a pull request that moves a pin for each change of aports, and
+# for each new series of Docker's packages or static Podman (see .github/bump-versions). It
+# logs other newer releases, such as patch releases. Each version has one pull request, ever:
+# closing one unmerged skips its version. The pull requests' own CI runs test the new versions.
 #
 # The pull requests come from a GitHub App installed on the repository, with the Contents and Pull
 # requests permissions (read and write), whose client ID the repository variable
