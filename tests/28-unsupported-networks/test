@@ -19,6 +19,11 @@
   in a quoted string ('a\\b'), and one that is the name RunCVM gives another interface's tap
   device ('lan' and 'tap-lan'). Each fails with exit status 241 and an
   explanation, before the VM starts.
+- Two networks that give the container the same MAC (with Docker 25 and
+  later, --network name=...,mac-address=... on each): the VM needs a
+  different MAC on each network interface, so the container-side
+  entrypoint fails with exit status 241 and an explanation, before the VM
+  starts.
 
 Run against a RunCVM that does not reject --network=host, the host case
 would itself reconfigure the host's network. That case therefore runs only
@@ -41,6 +46,8 @@ IFNAME_MESSAGES = {
     "chars": "which RunCVM's firewall rules cannot name",
     "clash": "has the name that RunCVM gives a device for interface",
 }
+SAME_MAC_MESSAGE = "the VM needs a different MAC on each network interface"
+SAME_MAC = "02:42:ac:28:00:%02x" % (os.getpid() & 0xff)
 TIMEOUT = 600 if t.ACCEL == "tcg" else 120
 
 
@@ -86,6 +93,17 @@ if t.ENGINE == "podman" or (m and int(m.group(1)) >= 28):
         check_failure(desc, run("ifname-" + key, *opts), 241, IFNAME_MESSAGES[key])
 else:
     t.skip_check("container interface names", "needs Docker 28 or later (com.docker.network.endpoint.ifname)")
+
+if m and int(m.group(1)) >= 25:
+    same_mac_nets = [t.unique("same-mac-a"), t.unique("same-mac-b")]
+    for net in same_mac_nets:
+        t.docker("network", "create", *t.labels(), net, check=True)
+        t.cleanup_network(net)
+    check_failure("two networks with the same MAC",
+                  run("same-mac", *["--network=name=%s,mac-address=%s" % (net, SAME_MAC) for net in same_mac_nets]),
+                  241, SAME_MAC_MESSAGE)
+else:
+    t.skip_check("two networks with the same MAC", "needs Docker 25 or later (a MAC for each network)")
 
 if t.ENGINE == "podman":
     # Podman's info names only its default OCI runtime; RunCVM is installed in /opt/runcvm.

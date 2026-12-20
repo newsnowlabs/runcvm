@@ -848,16 +848,6 @@ jobs:
             -o UserKnownHostsFile="$RUNNER_TEMP/arm64-metal-known-hosts" -o ServerAliveInterval=30 \
             "ubuntu@$IP" tar -czf - -C results . | tar -xzf - -C "$RUNNER_TEMP/results"
 
-      - name: Upload the results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-aws-arm64
-          path: |
-            ${{ runner.temp }}/results
-            ${{ runner.temp }}/launch.jsonl
-          if-no-files-found: ignore
-
       # Re-assume the role so the teardown step runs under its own session.
       - uses: aws-actions/configure-aws-credentials@v4
         if: always()
@@ -876,6 +866,17 @@ jobs:
           LOG: ${{ runner.temp }}/launch.jsonl
         run: .github/arm64-metal/launch teardown
 
+      # After the teardown, so that the launch log holds the host's end.
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-aws-arm64
+          path: |
+            ${{ runner.temp }}/results
+            ${{ runner.temp }}/launch.jsonl
+          if-no-files-found: ignore
+
       # After the teardown, so that the summary gives the host's run time and its cost.
       - name: Summarise the results
         if: always() && steps.launch.outputs.ip
@@ -885,6 +886,7 @@ jobs:
             ${{ steps.launch.outputs.market }} at ${{ steps.launch.outputs.price }} USD/hour,
             root volume ${{ steps.launch.outputs.volume_price }} USD/hour
           USAGE: ${{ steps.teardown.outputs.usage }}
+          END: ${{ steps.teardown.outputs.end }}
         run: |
           # Docker's summary keeps its plain title; each other engine's names the engine.
           for engine in $ENGINES; do
@@ -892,5 +894,5 @@ jobs:
             [ "$engine" = docker ] && label=''
             # An empty label gives summarise no ENGINE argument.
             # shellcheck disable=SC2086
-            .github/arm64-metal/summarise "$RUNNER_TEMP/results/$engine" "$SHARDS" "$HOST${USAGE:+; $USAGE}" $label || true
+            .github/arm64-metal/summarise "$RUNNER_TEMP/results/$engine" "$SHARDS" "$HOST${USAGE:+; $USAGE}${END:+; host ended: $END}" $label || true
           done
