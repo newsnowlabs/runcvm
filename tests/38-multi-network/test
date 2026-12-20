@@ -68,7 +68,9 @@ SERVERS = ("head -c 4194304 /dev/urandom >/tmp/data && md5sum </tmp/data | cut -
            "while true; do hostname | nc -l -v -p 80 2>>/tmp/conns; done")
 
 # Docker lowercases network names given in --network's key=value form.
-octet = random.randint(100, 250)
+# The second octet is random, so that concurrent runs do not clash, but not 123: 58-macvlan-bridge
+# uses 10.123.45.0/24 to 10.123.49.0/24.
+octet = random.choice([o for o in range(100, 251) if o != 123])
 SUBNET = {"a": "10.%d.1.0/24" % octet, "b": "10.%d.2.0/24" % octet, "c": "10.%d.3.0/24" % octet}
 FIXED_IP = "10.%d.1.50" % octet
 DNS_B_IP = "10.%d.2.53" % octet  # a DNS server on network b, which vm2 has as its --dns server

@@ -111,17 +111,19 @@ RUNC_NOGW_IP = "10.123.49.60"
 RUNC2_IP = "10.123.46.60"         # the plain containers on the second macvlan network and the
 RUNC_BR_IP = "10.123.47.60"       # bridge network (several networks)
 
-# Short, unique names: a network interface name is at most 15 characters.
+# Short, unique names: a network interface name is at most 15 characters. Each starts with rcvt,
+# as every interface a test adds to the host does, so that tests that check the host's interfaces
+# (e.g. 28-unsupported-networks) leave them out.
 SID = os.urandom(4).hex()          # 8 hex characters
-PARENT = "mvp" + SID               # the macvlan parent, in the host
-PEER = "mvl" + SID                 # the veth peer, moved into the namespace
-NS = "mvn" + SID                   # the network namespace holding the peer
-PARENT2 = "mvq" + SID              # the second macvlan parent, in the host: one end of a veth pair
-PARENT2_PEER = "mvr" + SID         # its other end, also in the host, with no address
-PARENT6 = "mvs" + SID              # the dual-stack macvlan parent, in the host
-PEER6 = "mvt" + SID                # its other end, moved into the namespace
-PARENT_NOGW = "mvu" + SID          # the parent of the macvlan network with no gateway
-PARENT_NOGW_PEER = "mvv" + SID     # its other end, in the host, with no address
+PARENT = "rcvtp" + SID             # the macvlan parent, in the host
+PEER = "rcvtl" + SID               # the veth peer, moved into the namespace
+NS = "rcvtn" + SID                 # the network namespace holding the peer
+PARENT2 = "rcvtq" + SID            # the second macvlan parent, in the host: one end of a veth pair
+PARENT2_PEER = "rcvtr" + SID       # its other end, also in the host, with no address
+PARENT6 = "rcvts" + SID            # the dual-stack macvlan parent, in the host
+PEER6 = "rcvtt" + SID              # its other end, moved into the namespace
+PARENT_NOGW = "rcvtu" + SID        # the parent of the macvlan network with no gateway
+PARENT_NOGW_PEER = "rcvtv" + SID   # its other end, in the host, with no address
 
 
 # The LAN set-up and the LAN peer's pings need root: as root, the test runs them directly; otherwise
@@ -244,10 +246,10 @@ except (RuntimeError, OSError, subprocess.SubprocessError) as e:
     t.skip("cannot build the LAN: %s" % e)
 
 # Confirm the host supports a macvlan on the parent, before involving Docker.
-probe = host("ip", "link", "add", "mvprobe" + SID, "link", PARENT, "type", "macvlan", "mode", "bridge")
+probe = host("ip", "link", "add", "rcvtx" + SID, "link", PARENT, "type", "macvlan", "mode", "bridge")
 if probe.returncode != 0:
     t.skip("the host does not support macvlan: %s" % probe.stdout)
-host("ip", "link", "del", "mvprobe" + SID)
+host("ip", "link", "del", "rcvtx" + SID)
 
 network = t.unique("macvlan")
 r = t.docker("network", "create", "-d", "macvlan", "--subnet", SUBNET, "--gateway", GW_IP,
