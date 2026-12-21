@@ -15,11 +15,15 @@ container the engine runs with the same image and no options:
 - has no device cgroup rule allowing every device, and of the host's devices
   only those RunCVM adds (/dev/net/tun, /dev/kvm, /dev/vhost-net);
 - mounts /sys and /sys/fs/cgroup read-only;
-- has the same AppArmor profile; and the container's init, on the host, runs
-  under the same AppArmor label as the standard container's.
+- has an AppArmor profile of the same engine default as the standard
+  container's; and the container's init, on the host, runs under such a
+  profile, in the same mode. Podman names its default profile after its
+  version (containers-default-<version>), and a host can have several loaded,
+  so any of them is the engine's default.
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -47,6 +51,12 @@ def apparmor_label(pid):
         except OSError:
             continue
     return None
+
+
+def apparmor_family(label):
+    """LABEL (a profile name, or a label "<profile> (<mode>)") with any Podman default profile's
+    version replaced by '*'."""
+    return re.sub(r"^containers-default-[^ ]*", "containers-default-*", label) if label else label
 
 
 def init_pid(name):
@@ -125,7 +135,9 @@ for (init, (name, opts, disk)), results in zip(RUNS, t.parallel(run, RUNS, remov
     t.check("%s: no device cgroup rule allows every device" % desc, False, got["allow_all"])
     t.check("%s: only RunCVM's devices" % desc, [], sorted(set(got["devices"]) - RUNCVM_DEVICES))
     t.check("%s: /sys and /sys/fs/cgroup read-only" % desc, ["/sys", "/sys/fs/cgroup"], got["sys_ro"])
-    t.check("%s: AppArmor profile as a standard container's" % desc, REF["apparmor"], got["apparmor"])
-    t.check("%s: container's init AppArmor label as a standard container's" % desc, REF_LABEL, results["label"])
+    t.check("%s: AppArmor profile of a standard container's engine default" % desc,
+            apparmor_family(REF["apparmor"]), apparmor_family(got["apparmor"]))
+    t.check("%s: container's init AppArmor label of a standard container's engine default" % desc,
+            apparmor_family(REF_LABEL), apparmor_family(results["label"]))
 
 t.finish()
