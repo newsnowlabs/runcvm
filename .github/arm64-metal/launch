@@ -14,7 +14,8 @@
 # Usage: launch {scan|launch|wait|teardown|reap}
 #   scan      print the ordered candidates, "score cost price region az type", best first, where
 #             price is the spot price and cost adds the root volume's price (USD/hour)
-#   launch    launch a host for run $RUN, which builds and installs RunCVM at $REF; print its
+#   launch    launch a host for run $RUN, which builds and installs RunCVM at $REF, or installs
+#             the image $IMAGE; print its
 #             id, region and address, and under GitHub Actions set them as step outputs
 #   wait      wait for the host at $IP to finish building and installing RunCVM, then print
 #             its setup log
@@ -73,8 +74,12 @@
 #                  launch gives them, for the cost it reports
 #   END_WAIT       teardown: seconds to wait for a state reason while a host shuts down
 #                  without one                                (default 0)
-#   REPO, REF      the GitHub repository and the ref or commit that the host builds
-#                  (default newsnowlabs/runcvm, main)
+#   REPO, REF      the GitHub repository and the ref or commit that the host checks out, and
+#                  builds RunCVM from where IMAGE is empty  (default newsnowlabs/runcvm, main)
+#   IMAGE          launch: a published RunCVM image that the host installs, in place of building
+#                  one at $REF (e.g. newsnowlabs/runcvm:v2.0.0-pre10)  (default: none)
+#                  The tests that run-shards runs come from the checkout: give REF the image's
+#                  release tag too, so that they match the image.
 #   PUBKEY         launch: the SSH public key the host accepts for user ubuntu  (required)
 #   PODMAN         launch: the Podman the host installs beside Docker, for tests/run --engine
 #                  podman: none; pr (the static build in the pr set of
@@ -110,6 +115,8 @@ PROJECT_TAG=${PROJECT_TAG:-runcvm-ci}
 RUN=${RUN:-manual-$(date -u +%Y%m%d-%H%M%S)}
 REPO=${REPO:-newsnowlabs/runcvm}
 REF=${REF:-main}
+IMAGE=${IMAGE:-}
+case "$IMAGE" in *[!A-Za-z0-9._/:@-]*) echo "launch: IMAGE must be an image reference" >&2; exit 2 ;; esac
 WAIT_MINUTES=${WAIT_MINUTES:-60}
 LOG=${LOG:-${TMPDIR:-/tmp}/arm64-metal-launch.jsonl}
 NAME=runcvm-ci
@@ -425,7 +432,8 @@ write_userdata() {
   if [ "$PODMAN" = pr ]; then static_set="--set pr"; fi
   cat >"$UD" <<EOF
 #!/bin/bash
-# Builds and installs RunCVM at $REF, from $REPO, under the pinned Docker release (the pr set of
+# Builds and installs RunCVM at $REF, from $REPO, or installs the image IMAGE (${IMAGE:-none}),
+# under the pinned Docker release (the pr set of
 # tests/engines/docker/versions at $REF, or else the latest release), with Podman
 # beside Docker as PODMAN ($PODMAN) gives.
 # Progress: /var/log/runcvm-setup.log; outcome: /var/log/runcvm-setup.done or .failed.
@@ -497,10 +505,16 @@ fi
 echo 1 >/proc/sys/vm/compact_memory
 sysctl -w vm.nr_hugepages=\$(( 1048576 / \$(awk '/^Hugepagesize:/ {print \$2}' /proc/meminfo) ))
 grep -E '^HugePages_(Total|Free)|^Hugepagesize' /proc/meminfo
-phase build
-./build/build.sh --tag ci
-phase install
-REPO=newsnowlabs/runcvm:ci ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
+if [ -z "$IMAGE" ]; then
+  phase build
+  ./build/build.sh --tag ci
+  phase install
+  REPO=newsnowlabs/runcvm:ci ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
+else
+  phase install
+  REPO=$IMAGE ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
+  cat /opt/runcvm/VERSION
+fi
 docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
 if [ "$PODMAN" = system ] || [ "$PODMAN" = all ]; then
   podman run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr
