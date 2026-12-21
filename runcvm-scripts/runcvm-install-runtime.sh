@@ -53,9 +53,10 @@ jq_get() {
   jq -r "$@" $file
 }
 
-# Succeeds if a dockerd runs as root without --config-file, and so reads its default configuration
-# file, /etc/docker/daemon.json. A rootless dockerd, or one given another file (e.g. by the Docker
-# snap), does not read that file.
+# Succeeds if a dockerd runs as root without --config-file. When such a dockerd starts, it takes its
+# configuration from /etc/docker/daemon.json if that file exists, and otherwise uses its built-in
+# defaults. A rootless dockerd, or one started with --config-file (e.g. by the Docker snap), takes
+# its configuration from another file.
 dockerd_reads_default_config() {
   local dir args
   for dir in /proc/[0-9]*; do
@@ -222,12 +223,14 @@ else
   fi
 fi
 
-# A host's dockerd can run with no /etc/docker, e.g. in GitHub Codespaces. Where root's dockerd
-# reads its default configuration file, /etc/docker/daemon.json, create /etc/docker, so that the
-# registration below writes that file. This runs before the hand-over to the installed package's
-# installer, so that it also applies to a package whose own installer lacks it.
+# The registration below writes /etc/docker/daemon.json and restarts dockerd only where /etc/docker
+# exists. A host can run dockerd with no /etc/docker, e.g. GitHub Codespaces: dockerd then uses its
+# built-in defaults. Where a running dockerd takes its configuration from /etc/docker/daemon.json
+# (see dockerd_reads_default_config), create /etc/docker, so that the registration writes that file
+# and dockerd reads it when it restarts. This step runs before the hand-over to the installed
+# package's installer, so that it also applies to a package whose own installer lacks it.
 if ! [ -d "/etc/docker" ] && dockerd_reads_default_config; then
-  log "- Detected dockerd with no /etc/docker; creating /etc/docker for its default configuration file, /etc/docker/daemon.json"
+  log "- Detected no /etc/docker, for a dockerd that takes its configuration from /etc/docker/daemon.json; creating /etc/docker"
   mkdir -p /etc/docker
 fi
 
