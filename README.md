@@ -261,9 +261,7 @@ The hosts:
 
 RunCVM supports Docker Engine 26 and later. CI uses the latest release of Docker Engine. Docker Engine 20.10 to 25 are not supported. CI does not test them, but tests by hand found that RunCVM works with them.
 
-RunCVM is also tested periodically on Macs with Apple M3 or later chips, in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)).
-
-RunCVM v2.0.0-pre10 was tested by hand in GitHub Codespaces on 20 December 2026, on a 4-core machine with 16 GB of memory, Ubuntu 24.04, Linux 6.8 and Docker 29.9. Every test in the core and extended tiers passed. CI does not test GitHub Codespaces. The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
+RunCVM is also tested periodically on Macs with Apple M3 or later chips, in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)), and in GitHub Codespaces (see [Install on GitHub Codespaces](#install-on-github-codespaces)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
 
 ### Podman support
 
@@ -460,7 +458,7 @@ On either platform, once the first-boot script has finished (`cloud-init status 
 
 A GitHub codespace has `/dev/kvm` and a running Docker daemon, so RunCVM runs in it. In a codespace, `docker-init` is PID 1, not systemd. The installer restarts `dockerd` with `/usr/local/share/docker-init.sh`.
 
-1. Create a codespace on a machine type with 4 cores. RunCVM was tested on a 4-core machine type with 16 GB of memory.
+1. Create a codespace on a machine type with 4 cores. RunCVM is tested on a 4-core machine type with 16 GB of memory.
 2. In the codespace, install RunCVM:
 
    ```console
