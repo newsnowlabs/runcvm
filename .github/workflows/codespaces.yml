@@ -1,0 +1,143 @@
+name: Codespaces
+
+# Tests a published RunCVM image in a GitHub codespace for this repository: GitHub's default
+# codespace image (Ubuntu, with Docker and /dev/kvm), on the machine type MACHINE (by default
+# standardLinux32gb: 4 cores and 16 GB of memory).
+#
+# 1. Creates a codespace on main, with a short idle timeout and retention period.
+# 2. In the codespace, installs the image IMAGE with main's runcvm-install-runtime.sh, from the
+#    codespace's checkout of this repository, in /workspaces/runcvm.
+# 3. Installs ping (for 58-macvlan-bridge) and reserves 1 GiB of hugepages (for 60-option-matrix).
+#    The codespace's page cache holds most of its memory, so the job empties the cache first.
+# 4. Runs the image's own tests, /opt/runcvm/tests/run, with Container/VMs of 2 CPUs, in the
+#    background, and waits for them to end.
+# 5. Copies the results to the runner, uploads them, and summarises them.
+# 6. Deletes the codespace, whatever happened before.
+#
+# The secret CODESPACES_TOKEN, in the environment 'codespaces', is a fine-grained token with this
+# repository's Codespaces and Codespaces lifecycle admin permissions (read and write). The
+# codespace belongs to the token's user, and GitHub bills it to that user. A workflow's
+# GITHUB_TOKEN cannot create codespaces.
+
+on:
+  schedule:
+    # The 1st and 15th of each month.
+    - cron: '41 3 1,15 * *'
+  workflow_dispatch:
+    inputs:
+      image:
+        description: The RunCVM image to install
+        default: newsnowlabs/runcvm:next
+      tests:
+        description: tests/run arguments (e.g. "--tier core", or tests by name)
+        default: --tier all
+      machine:
+        description: The codespace machine type
+        default: standardLinux32gb
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codespaces
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Codespaces · ${{ inputs.machine || 'standardLinux32gb' }}
+    if: github.repository == 'newsnowlabs/runcvm'
+    runs-on: ubuntu-latest
+    environment: codespaces
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ secrets.CODESPACES_TOKEN }}
+      IMAGE: ${{ inputs.image || 'newsnowlabs/runcvm:next' }}
+      TESTS: ${{ inputs.tests || '--tier all' }}
+      MACHINE: ${{ inputs.machine || 'standardLinux32gb' }}
+    steps:
+      - name: Check the settings
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::the secret CODESPACES_TOKEN is not set"; exit 1; }
+          # IMAGE and TESTS go into commands that run in the codespace.
+          case "$IMAGE" in ''|*[!A-Za-z0-9._/:@-]*) echo "::error::IMAGE must be an image reference"; exit 1 ;; esac
+          case "$TESTS" in *[!A-Za-z0-9._/*=\ -]*) echo "::error::TESTS holds characters other than tests/run's"; exit 1 ;; esac
+
+      - name: Create the codespace
+        id: create
+        run: |
+          name=$(gh codespace create -R "$GITHUB_REPOSITORY" -b main -m "$MACHINE" \
+            --display-name "rcvt-ci-$GITHUB_RUN_ID" --idle-timeout 30m --retention-period 1h)
+          [ -n "$name" ] || { echo "::error::no codespace was created"; exit 1; }
+          echo "name=$name" >>"$GITHUB_OUTPUT"
+          echo "Codespace: $name"
+          gh codespace view -c "$name" --json machineName,state --jq '"\(.machineName) \(.state)"'
+
+      - name: Install RunCVM
+        env:
+          CS: ${{ steps.create.outputs.name }}
+        run: |
+          gh codespace ssh -c "$CS" -- "uname -r; docker version --format '{{.Server.Version}}'; ls -l /dev/kvm;
+            sudo REPO=$IMAGE sh /workspaces/runcvm/runcvm-scripts/runcvm-install-runtime.sh </dev/null &&
+            cat /opt/runcvm/VERSION &&
+            docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr" </dev/null
+
+      - name: Prepare the tests
+        env:
+          CS: ${{ steps.create.outputs.name }}
+        run: |
+          gh codespace ssh -c "$CS" -- 'sudo apt-get -qq update >/dev/null &&
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y iputils-ping >/dev/null && command -v ping;
+            sudo sh -c "sync; echo 3 >/proc/sys/vm/drop_caches; echo 1 >/proc/sys/vm/compact_memory; sysctl -q -w vm.nr_hugepages=512";
+            grep -E "^HugePages_(Total|Free)" /proc/meminfo' </dev/null
+
+      - name: Integration tests (${{ inputs.tests || '--tier all' }})
+        env:
+          CS: ${{ steps.create.outputs.name }}
+        run: |
+          # The tests run in the background in the codespace, so that a dropped SSH connection does
+          # not stop them; each check every minute is also activity, within the idle timeout. No
+          # 'gh codespace ssh' reads the step's standard input.
+          gh codespace ssh -c "$CS" -- "nohup setsid sh -c 'RUNCVM_TEST_JOBS=2 RUNCVM_TEST_CPUS=2 /opt/runcvm/tests/run $TESTS --results /tmp/rcvt-results >/tmp/rcvt-run.log 2>&1 </dev/null; echo \$? >/tmp/rcvt-run.status' >/dev/null 2>&1 </dev/null &" </dev/null
+          while :; do
+            sleep 60
+            out=$(gh codespace ssh -c "$CS" -- 'cat /tmp/rcvt-run.status 2>/dev/null || echo running; grep -E "^=== [0-9a-z-]+: " /tmp/rcvt-run.log | tail -1' </dev/null 2>/dev/null) || { echo "(no answer)"; continue; }
+            echo "$out" | tail -1
+            status=$(echo "$out" | head -1)
+            [ "$status" = running ] || break
+          done
+          echo "tests/run exit status: $status"
+          echo "status=$status" >>"$GITHUB_ENV"
+
+      - name: Fetch the results
+        if: always() && steps.create.outputs.name != ''
+        env:
+          CS: ${{ steps.create.outputs.name }}
+        run: |
+          gh codespace ssh -c "$CS" -- 'tar -C /tmp -czf /tmp/rcvt-results.tgz rcvt-results rcvt-run.log' </dev/null &&
+            gh codespace cp -c "$CS" -e remote:/tmp/rcvt-results.tgz "$RUNNER_TEMP/" &&
+            mkdir -p "$RUNNER_TEMP/results" && tar -C "$RUNNER_TEMP/results" -xzf "$RUNNER_TEMP/rcvt-results.tgz"
+
+      - name: Upload the results
+        if: always() && steps.create.outputs.name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: codespaces-results
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+
+      - name: Summarise the results
+        if: always() && steps.create.outputs.name != ''
+        run: |
+          summary="$RUNNER_TEMP/results/rcvt-results/summary.txt"
+          {
+            echo "### RunCVM in GitHub Codespaces ($MACHINE, $IMAGE, $TESTS)"
+            echo
+            if [ -f "$summary" ]; then echo '```'; cat "$summary"; echo '```'; else echo "No results."; fi
+          } >>"$GITHUB_STEP_SUMMARY"
+          [ "${status:-}" = 0 ]
+
+      - name: Delete the codespace
+        if: always() && steps.create.outputs.name != ''
+        env:
+          CS: ${{ steps.create.outputs.name }}
+        run: gh codespace delete -c "$CS" --force
