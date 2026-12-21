@@ -13,6 +13,8 @@ shards=$1 results=$2
 shift 2
 cd "$HOME/runcvm" || exit 1
 export RUNCVM_TEST_JOBS=${RUNCVM_TEST_JOBS:-3}
+# Each test's Container/VMs have 2 CPUs (tests/run --vm-cpus 2), as in ci.yml.
+export RUNCVM_TEST_CPUS=${RUNCVM_TEST_CPUS:-2}
 echo "Host: $(nproc) CPUs, $(free -g | awk '/^Mem:/ { print $2 }') GB; $(git log -1 --format='%h %s')"
 echo "Running tests/run $* in $shards shards of up to $RUNCVM_TEST_JOBS Container/VMs each"
 
