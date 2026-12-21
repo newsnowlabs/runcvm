@@ -21,7 +21,7 @@ RunCVM:
 
 ## Quick start
 
-Install RunCVM, on an x86-64 or arm64 Linux host with Docker and KVM (see [System requirements](#system-requirements) and [Installation](#installation), including on [Google Cloud](#install-on-google-cloud), [AWS](#install-on-aws) and [Azure](#install-on-azure-untested), and on [Macs with M3 or later chips](#macos-on-apple-silicon)):
+Install RunCVM, on an x86-64 or arm64 Linux host with Docker and KVM (see [System requirements](#system-requirements) and [Installation](#installation), including on [Google Cloud](#install-on-google-cloud), [AWS](#install-on-aws) and [Azure](#install-on-azure-untested), in [GitHub Codespaces](#install-on-github-codespaces), and on [Macs with M3 or later chips](#macos-on-apple-silicon)):
 
 ```sh
 curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo sh
@@ -163,6 +163,7 @@ RunCVM suits workloads that need what a container cannot give them, a whole mach
     - [Install on Google Cloud](#install-on-google-cloud)
     - [Install on AWS](#install-on-aws)
     - [Install on Azure (Untested)](#install-on-azure-untested)
+    - [Install on GitHub Codespaces](#install-on-github-codespaces)
     - [macOS on Apple Silicon](#macos-on-apple-silicon)
 - **Using RunCVM**
   - [Supported distributions](#supported-distributions)
@@ -230,7 +231,7 @@ Under way:
 
 ## System requirements
 
-RunCVM should run on any amd64 (x86_64) or arm64 (aarch64) hardware (or VM) running Linux Kernel >= 5.10, and that supports [KVM](https://www.linux-kvm.org/page/Main_Page) and [Docker](https://docker.com). So if your host can already run [KVM](https://www.linux-kvm.org/page/Main_Page) VMs and [Docker](https://docker.com) then it should run RunCVM. It is highly portable among Linux distributions and development platforms providing KVM, and can even be installed on [GitHub Codespaces](https://github.com/features/codespaces).
+RunCVM should run on any amd64 (x86_64) or arm64 (aarch64) hardware (or VM) running Linux Kernel >= 5.10, and that supports [KVM](https://www.linux-kvm.org/page/Main_Page) and [Docker](https://docker.com). So if your host can already run [KVM](https://www.linux-kvm.org/page/Main_Page) VMs and [Docker](https://docker.com) then it should run RunCVM. It is highly portable among Linux distributions and development platforms providing KVM, including [GitHub Codespaces](#install-on-github-codespaces).
 
 Releases from v2.0.0 onwards, and their pre-releases, publish images for both amd64 and arm64. The installer installs the image for the host's architecture. Releases up to v1.8.0 publish images for amd64 only. Thus, on an arm64 host, install a v2.0.0 pre-release until v2.0.0 is released. The image tag `next` is always the most recent pre-release: to install it, pass the installer `REPO=newsnowlabs/runcvm:next` (see [Installation](#installation)). To move to a newer pre-release, run the installer again with `--pull`, which pulls `next` afresh rather than reinstalling the copy already on the host: `curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh -s -- --pull`. Each pre-release also has a tag of its own, `v2.0.0-pre<N>`, listed, with what it contains, on the [Releases](https://github.com/newsnowlabs/runcvm/releases) page. Alternatively, build RunCVM on the host and install that build (see [Building](#building)). RunCVM detects the host's architecture when it creates a Container/VM; `--env=RUNCVM_QEMU_ARCH=<x86_64|arm64>` overrides it.
 
@@ -260,7 +261,7 @@ The hosts:
 
 RunCVM supports Docker Engine 26 and later. CI uses the latest release of Docker Engine. Docker Engine 20.10 to 25 are not supported. CI does not test them, but tests by hand found that RunCVM works with them.
 
-RunCVM is also tested periodically on Macs with Apple M3 or later chips, in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
+RunCVM is also tested periodically on Macs with Apple M3 or later chips, in Lima's `docker-rootful` VM (see [macOS on Apple Silicon](#macos-on-apple-silicon)), and in GitHub Codespaces (see [Install on GitHub Codespaces](#install-on-github-codespaces)). The integration tests can also run where KVM is unavailable, under software emulation (see [Testing](#testing)).
 
 ### Podman support
 
@@ -452,6 +453,30 @@ az vm create --resource-group runcvm-test --name runcvm-test --image Canonical:u
 Log in as `azureuser`, at the public IP address that `az vm create`'s output shows (`publicIpAddress`). When you have finished with the VM, `az group delete --name runcvm-test` deletes it, with everything else in the resource group.
 
 On either platform, once the first-boot script has finished (`cloud-init status --wait` waits for it), `ls -l /dev/kvm` shows the KVM device, and `sudo docker run --runtime=runcvm --rm hello-world` runs a Container/VM.
+
+### Install on GitHub Codespaces
+
+A GitHub codespace has `/dev/kvm` and a running Docker daemon, so RunCVM runs in it. In a codespace, `docker-init` is PID 1, not systemd. The installer restarts `dockerd` with `/usr/local/share/docker-init.sh`.
+
+1. Create a codespace on a machine type with 4 cores. RunCVM is tested on a 4-core machine type with 16 GB of memory.
+2. In the codespace, install RunCVM:
+
+   ```console
+   curl -s -o - https://raw.githubusercontent.com/newsnowlabs/runcvm/main/runcvm-scripts/runcvm-install-runtime.sh | sudo REPO=newsnowlabs/runcvm:next sh
+   ```
+
+3. Run a Container/VM:
+
+   ```console
+   docker run --runtime=runcvm --rm hello-world
+   ```
+
+The codespace's user is in the `docker` group, so `docker` needs no `sudo`.
+
+To run the integration tests in a codespace, as `/opt/runcvm/tests/run`:
+
+- Install `ping` (`sudo apt-get install iputils-ping`). The test `58-macvlan-bridge` needs it.
+- Reserve hugepages, for the hugepages case of the test `60-option-matrix`. The codespace's page cache can hold most of its memory, so empty the cache before you reserve them: `sudo sh -c 'sync; echo 3 >/proc/sys/vm/drop_caches; echo 1 >/proc/sys/vm/compact_memory; sysctl -w vm.nr_hugepages=512'`.
 
 ### macOS on Apple Silicon
 

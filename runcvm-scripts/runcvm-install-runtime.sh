@@ -53,6 +53,24 @@ jq_get() {
   jq -r "$@" $file
 }
 
+# Succeeds if a dockerd runs as root without --config-file. When such a dockerd starts, it takes its
+# configuration from /etc/docker/daemon.json if that file exists, and otherwise uses its built-in
+# defaults. A rootless dockerd, or one started with --config-file (e.g. by the Docker snap), takes
+# its configuration from another file.
+dockerd_reads_default_config() {
+  local dir args
+  for dir in /proc/[0-9]*; do
+    [ "$(cat "$dir/comm" 2>/dev/null)" = "dockerd" ] || continue
+    [ "$(awk '/^Uid:/ { print $2 }' "$dir/status" 2>/dev/null)" = "0" ] || continue
+    args=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null)
+    case " $args" in
+      *" --config-file"*) ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 usage() {
   cat <<_EOE_ >&2
 
@@ -203,6 +221,17 @@ else
     log "  - Error: dockerd not running; please start dockerd; aborting!"
     exit 1
   fi
+fi
+
+# The registration below writes /etc/docker/daemon.json and restarts dockerd only where /etc/docker
+# exists. A host can run dockerd with no /etc/docker, e.g. GitHub Codespaces: dockerd then uses its
+# built-in defaults. Where a running dockerd takes its configuration from /etc/docker/daemon.json
+# (see dockerd_reads_default_config), create /etc/docker, so that the registration writes that file
+# and dockerd reads it when it restarts. This step runs before the hand-over to the installed
+# package's installer, so that it also applies to a package whose own installer lacks it.
+if ! [ -d "/etc/docker" ] && dockerd_reads_default_config; then
+  log "- Detected no /etc/docker, for a dockerd that takes its configuration from /etc/docker/daemon.json; creating /etc/docker"
+  mkdir -p /etc/docker
 fi
 
 # Install the RunCVM package to /opt/runcvm, which the installer image sees mounted at $MNT
