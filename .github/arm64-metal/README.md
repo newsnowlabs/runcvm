@@ -316,6 +316,8 @@ scp -r -i $KEY ubuntu@<address>:results .   # each shard's results, in results/s
 .github/arm64-metal/launch teardown
 ```
 
+To install a published RunCVM image in place of building one, give `launch launch` the setting `IMAGE`, e.g. `IMAGE=newsnowlabs/runcvm:v2.0.0-pre10`. The host then skips the build, which takes about 20 minutes. The host still checks out `REF`, and `run-shards` runs the checkout's tests. Set `REF` to the image's release tag, e.g. `REF=v2.0.0-pre10`, so that the tests match the image.
+
 To run the tests under Podman too, give `launch launch` the setting `PODMAN=pr`,
 `PODMAN=system` or `PODMAN=all`, and run `run-shards` once for each engine, with its own results directory: e.g.
 `ssh -i $KEY ubuntu@<address> RUNCVM_TEST_PODMAN=/usr/local/sbin/podman-5.8.10 bash -s -- 8
