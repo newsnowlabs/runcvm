@@ -436,16 +436,15 @@ get_host_setting() {
   echo -n "${value-$2}"
 }
 
-# The engines' default masked and read-only paths for a standard container (see the create
-# command's confinement), Docker's and Podman's.
-RUNCVM_DOCKER_MASKED_PATHS='["/proc/acpi","/proc/asound","/proc/interrupts","/proc/kcore","/proc/keys",
+# The masked and read-only paths for a container whose bundle has none (see the create command's
+# confinement): every path that a supported Docker or Podman version masks, or makes read-only, in a
+# standard container. The engines' own lists differ between versions, and Podman's also between
+# architectures, so one list that holds all of them confines the container at least as each engine
+# does. runc skips a path that does not exist on the host.
+RUNCVM_MASKED_PATHS='["/proc/acpi","/proc/asound","/proc/interrupts","/proc/kcore","/proc/keys",
   "/proc/latency_stats","/proc/sched_debug","/proc/scsi","/proc/timer_list","/proc/timer_stats",
-  "/sys/devices/virtual/powercap","/sys/firmware"]'
-RUNCVM_DOCKER_READONLY_PATHS='["/proc/bus","/proc/fs","/proc/irq","/proc/sys","/proc/sysrq-trigger"]'
-RUNCVM_PODMAN_MASKED_PATHS='["/proc/acpi","/proc/kcore","/proc/keys","/proc/latency_stats",
-  "/proc/timer_list","/proc/timer_stats","/proc/sched_debug","/proc/scsi","/sys/firmware",
-  "/sys/fs/selinux","/sys/dev/block","/sys/devices/virtual/powercap"]'
-RUNCVM_PODMAN_READONLY_PATHS='["/proc/asound","/proc/bus","/proc/fs","/proc/irq","/proc/sys",
+  "/sys/dev/block","/sys/devices/virtual/powercap","/sys/firmware","/sys/fs/selinux"]'
+RUNCVM_READONLY_PATHS='["/proc/asound","/proc/bus","/proc/fs","/proc/irq","/proc/sys",
   "/proc/sysrq-trigger"]'
 
 # Prints the name of the first AppArmor profile loaded in the host's kernel that matches pattern $1
@@ -1005,29 +1004,27 @@ almalinux|fedora|ol) RUNCVM_KERNEL_OS_KERNEL_PATH="/boot/vmlinuz"
     RUNCVM_CONTAINER_MEM_TCG="$RUNCVM_QEMU_TCG_TB_MEM_SIZE"
   fi
 
-  # The container's confinement on the host is that the engine gives a standard container, whatever
-  # the container was given (e.g. docker run --privileged, or podman run --privileged): RunCVM's
-  # processes in the container need no more, and the workload runs under the VM's own kernel.
-  # - The engine's default masked and read-only paths, where the bundle has none.
+  # The container's confinement on the host is at least that the engine gives a standard container,
+  # whatever the container was given (e.g. docker run --privileged, or podman run --privileged):
+  # RunCVM's processes in the container need no more, and the workload runs under the VM's own
+  # kernel.
+  # - RUNCVM_MASKED_PATHS and RUNCVM_READONLY_PATHS, where the bundle has no masked or no read-only
+  #   paths.
   # - No host devices but those RunCVM adds below (/dev/net/tun, /dev/kvm, /dev/vhost-net): a device
   #   cgroup rule allowing every device is taken out, with the host's devices that come with it.
   # - /sys and /sys/fs/cgroup mounted read-only.
   # - The engine's default AppArmor profile, where the bundle gives none or 'unconfined' and
   #   AppArmor has that profile loaded.
   # Podman marks its bundles with the annotation io.container.manager=libpod; any other engine is
-  # taken to be Docker.
+  # taken to be Docker, for its AppArmor profile.
   if [ "$(jq_get "$CFG" '.annotations["io.container.manager"] // ""')" = "libpod" ]; then
-    RUNCVM_ENGINE_MASKED_PATHS="$RUNCVM_PODMAN_MASKED_PATHS"
-    RUNCVM_ENGINE_READONLY_PATHS="$RUNCVM_PODMAN_READONLY_PATHS"
     RUNCVM_ENGINE_APPARMOR_PROFILE="containers-default-*"
   else
-    RUNCVM_ENGINE_MASKED_PATHS="$RUNCVM_DOCKER_MASKED_PATHS"
-    RUNCVM_ENGINE_READONLY_PATHS="$RUNCVM_DOCKER_READONLY_PATHS"
     RUNCVM_ENGINE_APPARMOR_PROFILE="docker-default"
   fi
   jq_set "$CFG" \
-    --argjson masked "$RUNCVM_ENGINE_MASKED_PATHS" \
-    --argjson readonly "$RUNCVM_ENGINE_READONLY_PATHS" '
+    --argjson masked "$RUNCVM_MASKED_PATHS" \
+    --argjson readonly "$RUNCVM_READONLY_PATHS" '
     def allows_all: .allow == true and (.type // "a") == "a" and .major == null and .minor == null;
     (if (.linux.maskedPaths // []) == [] then .linux.maskedPaths = $masked else . end)
     | (if (.linux.readonlyPaths // []) == [] then .linux.readonlyPaths = $readonly else . end)

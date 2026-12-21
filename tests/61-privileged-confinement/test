@@ -10,7 +10,8 @@ boots, serves 'docker exec', and (with a disk) writes a file to its disk and
 reads it back; and its bundle, compared with that of a standard (runc)
 container the engine runs with the same image and no options:
 
-- has the same masked and read-only paths;
+- masks, and makes read-only, at least every path that the standard container
+  does;
 - has no device cgroup rule allowing every device, and of the host's devices
   only those RunCVM adds (/dev/net/tun, /dev/kvm, /dev/vhost-net);
 - mounts /sys and /sys/fs/cgroup read-only;
@@ -114,8 +115,13 @@ for (init, (name, opts, disk)), results in zip(RUNS, t.parallel(run, RUNS, remov
     if not t.check("%s: bundle read" % desc, True, results["config"] is not None):
         continue
     got = summary(results["config"])
-    t.check("%s: masked paths as a standard container's" % desc, REF["masked"], got["masked"])
-    t.check("%s: read-only paths as a standard container's" % desc, REF["readonly"], got["readonly"])
+    t.check("%s: masks every path a standard container masks" % desc,
+            [], sorted(set(REF["masked"]) - set(got["masked"])))
+    t.check("%s: makes read-only every path a standard container does" % desc,
+            [], sorted(set(REF["readonly"]) - set(got["readonly"])))
+    t.param("%s: paths masked or read-only beyond a standard container's" % desc,
+            " ".join(sorted((set(got["masked"]) - set(REF["masked"])) | (set(got["readonly"]) - set(REF["readonly"]))))
+            or "none")
     t.check("%s: no device cgroup rule allows every device" % desc, False, got["allow_all"])
     t.check("%s: only RunCVM's devices" % desc, [], sorted(set(got["devices"]) - RUNCVM_DEVICES))
     t.check("%s: /sys and /sys/fs/cgroup read-only" % desc, ["/sys", "/sys/fs/cgroup"], got["sys_ro"])
