@@ -4,7 +4,10 @@
 - The VM's memory is --memory (default 512M), also where --memory-swap
   equals it (no swap).
 - The VM's CPU count is --cpus rounded up to a whole number. Without
-  --cpus, the VM has as many CPUs as the container can use.
+  --cpus, the VM has as many CPUs as the container can use; and with one
+  busy process for each CPU, every CPU is online and does work. This test
+  does not take the runner's --vm-cpus, so it checks the default whatever
+  --vm-cpus gives the other tests.
 - The container's CPU quota is --cpus plus RUNCVM_CPU_HEADROOM's CPUs
   (default 1), for QEMU and virtiofsd; with RUNCVM_CPU_HEADROOM=0, exactly
   --cpus; with RUNCVM_CPU_HEADROOM=max, none, while the VM keeps
@@ -40,7 +43,26 @@ CASES = [
     ("cpus-2-headroom-max", ["--cpus=2", "--env=RUNCVM_CPU_HEADROOM=max"], min(2, host_cpus), 512,
      "max 100000"),
     ("kernel-append", ["--env=RUNCVM_KERNEL_APPEND=runcvm.test=marker"], host_cpus, 512, "max 100000"),
+    ("defaults-all-cpus-busy", [], host_cpus, 512, "max 100000"),
 ]
+
+# In the VM: one busy process for each CPU for BUSY_SECONDS; then the online CPUs
+# (/sys/devices/system/cpu/online), and the CPUs whose user time (user and nice, from /proc/stat,
+# in clock ticks of 1/100 s) grew by less than a tenth of BUSY_SECONDS, or "none". An idle CPU
+# gets no user time; a busy one, nearly all of BUSY_SECONDS, less what other work on the host takes.
+BUSY_SECONDS = 3
+BUSY_SCRIPT = r"""
+busy() { awk '/^cpu[0-9]/ { print $1, $2 + $3 }' /proc/stat; }
+busy >/tmp/busy.before
+for i in $(seq "$(nproc)"); do
+  timeout %d sh -c 'while :; do :; done' &
+done
+wait
+busy >/tmp/busy.after
+cat /sys/devices/system/cpu/online
+awk 'NR == FNR { before[$1] = $2; next } $2 - before[$1] < %d { idle = idle " " $1 }
+     END { print (idle == "" ? "none" : substr(idle, 2)) }' /tmp/busy.before /tmp/busy.after
+""" % (BUSY_SECONDS, BUSY_SECONDS * 100 // 10)
 
 
 def cpu_max(container):
@@ -66,15 +88,18 @@ def run(case):
     cpus = t.docker("exec", container, "nproc").stdout.strip()
     meminfo = t.docker("exec", container, "grep", "MemTotal", "/proc/meminfo").stdout.split()
     cmdline = t.docker("exec", container, "cat", "/proc/cmdline").stdout
+    busy = None
+    if name == "defaults-all-cpus-busy":
+        busy = t.docker("exec", container, "sh", "-c", BUSY_SCRIPT).stdout.split("\n")
     return (int(cpus) if cpus.isdigit() else cpus, int(meminfo[1]) // 1024 if len(meminfo) > 1 else 0, cmdline,
-            cpu_max(container))
+            cpu_max(container), busy)
 
 
 for (name, opts, cpus, memory, quota), result in zip(CASES, t.parallel(run, CASES, remove=True)):
     if result is None:
         t.check("%s: Container/VM started" % name, True, False)
         continue
-    got_cpus, got_mem, cmdline, got_quota = result
+    got_cpus, got_mem, cmdline, got_quota, busy = result
     t.check("%s: VM CPUs" % name, cpus, got_cpus)
     if got_quota is None:
         t.log("%s: container's cpu.max not readable (cgroup v1?); CPU quota not checked" % name)
@@ -86,6 +111,10 @@ for (name, opts, cpus, memory, quota), result in zip(CASES, t.parallel(run, CASE
             memory * (0.84 if platform.machine() == "aarch64" else 0.88) <= got_mem <= memory)
     t.check("%s: initramfs_async=0 on the kernel command line" % name, True, "initramfs_async=0" in cmdline.split(),
             context=cmdline)
+    if busy is not None:
+        t.check("%s: online CPUs" % name, "0-%d" % (cpus - 1) if cpus > 1 else "0", busy[0] if busy else None)
+        t.check("%s: CPUs that did no work under %d busy processes" % (name, cpus), "none",
+                busy[1] if len(busy) > 1 else None)
     if name == "kernel-append":
         t.check("%s: argument on the kernel command line" % name, True, "runcvm.test=marker" in cmdline.split(),
                 context=cmdline)

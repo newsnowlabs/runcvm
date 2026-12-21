@@ -256,6 +256,8 @@ jobs:
       - name: Integration tests (--tier core, docker, shard ${{ matrix.shard }}/3)
         env:
           SHARD: ${{ matrix.shard }}
+          # Each test's Container/VMs have 2 CPUs, as in ci.yml.
+          RUNCVM_TEST_CPUS: 2
         run: /opt/runcvm/tests/run --tier core --shard "$SHARD/3" --results "$RUNNER_TEMP/results"
 
       - name: Upload the results

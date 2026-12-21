@@ -130,6 +130,10 @@ permissions:
   actions: read
 
 env:
+  # Each test's Container/VMs have 2 CPUs (tests/run --vm-cpus 2), unless the test sets its own
+  # --cpus: fewer CPUs per VM start faster, and do not overcommit the host's. tests/22-resources
+  # sets --cpus itself, and checks the default, a CPU for each of the host's.
+  RUNCVM_TEST_CPUS: 2
   # By hand: the tests input. Nightly: every tier. Pull requests: ci:all, then ci:extended, then
   # the core tier.
   TESTS: >-

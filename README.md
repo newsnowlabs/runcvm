@@ -1807,13 +1807,21 @@ Tests are numbered by tier: `1x` core, `5x` extended.
 
 The RunCVM package ships the integration tests that match it, in `/opt/runcvm/tests`, so a host can test the RunCVM installed on it without a clone of this repository, e.g. `/opt/runcvm/tests/run --tier core`. Run from a clone, the tests are those of the clone's checkout, which may differ from those of the installed package.
 
-On a small or nested host, such as a Linux VM on macOS with a few CPUs, run the tests with smaller Container/VMs, fewer at once, and, where a pool of hugepages is reserved (see [macOS on Apple Silicon](#macos-on-apple-silicon)), with hugepages:
+Run the tests with Container/VMs of 2 CPUs, as CI does:
+
+```sh
+tests/run --tier core --vm-cpus 2
+```
+
+Without `--vm-cpus`, each Container/VM has as many CPUs as the host. A Container/VM with many CPUs starts more slowly, and several at once overcommit the host's CPUs. Boots and `docker exec` can then time out. With `--vm-cpus 2`, the core tier runs about 10% faster, both on a nested host with 8 CPUs and on a bare-metal host with 64. `tests/22-resources` does not take `--vm-cpus`, so it checks the default CPU count whatever `--vm-cpus` gives the other tests.
+
+On a small or nested host, such as a Linux VM on macOS with a few CPUs, also run fewer Container/VMs at once. If the host has a pool of hugepages (see [macOS on Apple Silicon](#macos-on-apple-silicon)), also use hugepages:
 
 ```sh
 RUNCVM_TEST_JOBS=2 tests/run --tier core --vm-cpus 2 --vm-env RUNCVM_HUGETLB=auto
 ```
 
-Without `--vm-cpus`, each Container/VM has as many CPUs as the host, and several at once overcommit the host's CPUs; boots and `docker exec` then time out. With these options, the core tier takes about 30 minutes in a Lima VM with 6 CPUs on an Apple M-series Mac. `--vm-cpus` and `--vm-env` are described below.
+With these options, the core tier takes about 30 minutes in a Lima VM with 6 CPUs on an Apple M-series Mac. `--vm-cpus` and `--vm-env` are described below.
 
 `tests/run` (Python 3, standard library only) exits `0` if every selected test passed or was skipped, `1` if any failed or timed out, and `2` on a harness error (for example, no tests selected, an unknown requirement, or the Docker daemon or runtime not available). It writes per-test logs, `results.tap`, `junit.xml`, `results.json`, `summary.txt` and `status` to a results directory (`--results DIR`, default `${TMPDIR:-/tmp}/runcvm-tests/<run-id>`), each recording the version of the RunCVM package installed at `/opt/runcvm` (from its `VERSION` file), and removes any containers, networks and volumes a test leaves behind that carry the test's labels. Use `--runtime NAME` (or `RUNTIME`) to test a runtime other than `runcvm`.
 
