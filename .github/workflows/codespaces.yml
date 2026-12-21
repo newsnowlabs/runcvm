@@ -1,12 +1,18 @@
 name: Codespaces
 
-# Tests a published RunCVM image in a GitHub codespace for this repository: GitHub's default
+# Tests published RunCVM images in GitHub codespaces for this repository: GitHub's default
 # codespace image (Ubuntu, with Docker and /dev/kvm), on the machine type MACHINE (by default
 # standardLinux32gb: 4 cores and 16 GB of memory).
 #
+# The job 'plan' chooses the images: the image input, where a run by hand gives one; otherwise the
+# latest release's image, and the newest pre-release's image if that pre-release is newer than the
+# latest release. The job 'test' runs for each image, in its own codespace:
+#
 # 1. Creates a codespace on main, with a short idle timeout and retention period.
 # 2. In the codespace, installs the image IMAGE with main's runcvm-install-runtime.sh, from the
-#    codespace's checkout of this repository, in /workspaces/runcvm.
+#    codespace's checkout of this repository, in /workspaces/runcvm, and starts a Container/VM.
+#    For an image whose package has no tests (/opt/runcvm/tests/run), the job skips steps 3 to 5,
+#    records its tests as skipped in the job summary, and deletes the codespace.
 # 3. Installs ping (for 58-macvlan-bridge) and reserves 1 GiB of hugepages (for 60-option-matrix).
 #    The codespace's page cache holds most of its memory, so the job empties the cache first.
 # 4. Runs the image's own tests, /opt/runcvm/tests/run, with Container/VMs of 2 CPUs, in the
@@ -26,8 +32,8 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: The RunCVM image to install
-        default: newsnowlabs/runcvm:next
+        description: The RunCVM image to install (default the latest release, and the newest pre-release if newer)
+        default: ''
       tests:
         description: tests/run arguments (e.g. "--tier core", or tests by name)
         default: --tier all
@@ -43,15 +49,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
-    name: Codespaces · ${{ inputs.machine || 'standardLinux32gb' }}
+  # The images to test, as a JSON list, in the output 'images'.
+  plan:
+    name: Codespaces · plan
     if: github.repository == 'newsnowlabs/runcvm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+    steps:
+      - name: Choose the images
+        id: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_IMAGE: ${{ inputs.image }}
+        run: |
+          if [ -n "$INPUT_IMAGE" ]; then
+            images=$(jq -cn --arg i "$INPUT_IMAGE" '[$i]')
+          else
+            # Release times in ISO 8601 (UTC) compare as strings.
+            read -r stable stable_at < <(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '"\(.tag_name) \(.published_at)"')
+            read -r pre pre_at < <(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" \
+              --jq '[.[] | select(.prerelease and (.draft | not))][0] // empty | "\(.tag_name) \(.published_at)"')
+            echo "Latest release: $stable ($stable_at); newest pre-release: ${pre:-none} (${pre_at:-})"
+            images=$(jq -cn --arg s "newsnowlabs/runcvm:$stable" '[$s]')
+            if [ -n "$pre" ] && [[ "$pre_at" > "$stable_at" ]]; then
+              images=$(jq -c --arg p "newsnowlabs/runcvm:$pre" '. + [$p]' <<<"$images")
+            fi
+          fi
+          echo "Images: $images"
+          echo "images=$images" >>"$GITHUB_OUTPUT"
+
+  test:
+    name: Codespaces · ${{ matrix.image }}
+    needs: plan
     runs-on: ubuntu-latest
     environment: codespaces
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
     env:
       GH_TOKEN: ${{ secrets.CODESPACES_TOKEN }}
-      IMAGE: ${{ inputs.image || 'newsnowlabs/runcvm:next' }}
+      IMAGE: ${{ matrix.image }}
       TESTS: ${{ inputs.tests || '--tier all' }}
       MACHINE: ${{ inputs.machine || 'standardLinux32gb' }}
     steps:
@@ -64,24 +105,35 @@ jobs:
 
       - name: Create the codespace
         id: create
+        env:
+          JOB_INDEX: ${{ strategy.job-index }}
         run: |
           name=$(gh codespace create -R "$GITHUB_REPOSITORY" -b main -m "$MACHINE" \
-            --display-name "rcvt-ci-$GITHUB_RUN_ID" --idle-timeout 30m --retention-period 1h)
+            --display-name "rcvt-ci-$GITHUB_RUN_ID-$JOB_INDEX" --idle-timeout 30m --retention-period 1h)
           [ -n "$name" ] || { echo "::error::no codespace was created"; exit 1; }
           echo "name=$name" >>"$GITHUB_OUTPUT"
           echo "Codespace: $name"
           gh codespace view -c "$name" --json machineName,state --jq '"\(.machineName) \(.state)"'
 
+      # The output 'tests' is yes where the installed package has its tests, and no otherwise.
       - name: Install RunCVM
+        id: install
         env:
           CS: ${{ steps.create.outputs.name }}
         run: |
           gh codespace ssh -c "$CS" -- "uname -r; docker version --format '{{.Server.Version}}'; ls -l /dev/kvm;
             sudo REPO=$IMAGE sh /workspaces/runcvm/runcvm-scripts/runcvm-install-runtime.sh </dev/null &&
-            cat /opt/runcvm/VERSION &&
-            docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr" </dev/null
+            { cat /opt/runcvm/VERSION 2>/dev/null || echo 'no /opt/runcvm/VERSION'; } &&
+            docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine uname -mr &&
+            if [ -x /opt/runcvm/tests/run ]; then echo rcvt-tests=yes; else echo rcvt-tests=no; fi" </dev/null |
+            tee "$RUNNER_TEMP/install.log"
+          tests=$(sed -n 's/^rcvt-tests=//p' "$RUNNER_TEMP/install.log" | tail -1)
+          [ -n "$tests" ] || { echo "::error::the installer or the Container/VM failed"; exit 1; }
+          [ "$tests" = yes ] || echo "::notice::$IMAGE has no tests in its package (/opt/runcvm/tests); its tests are skipped"
+          echo "tests=$tests" >>"$GITHUB_OUTPUT"
 
       - name: Prepare the tests
+        if: steps.install.outputs.tests == 'yes'
         env:
           CS: ${{ steps.create.outputs.name }}
         run: |
@@ -91,6 +143,7 @@ jobs:
             grep -E "^HugePages_(Total|Free)" /proc/meminfo' </dev/null
 
       - name: Integration tests (${{ inputs.tests || '--tier all' }})
+        if: steps.install.outputs.tests == 'yes'
         env:
           CS: ${{ steps.create.outputs.name }}
         run: |
@@ -109,7 +162,7 @@ jobs:
           echo "status=$status" >>"$GITHUB_ENV"
 
       - name: Fetch the results
-        if: always() && steps.create.outputs.name != ''
+        if: always() && steps.create.outputs.name != '' && steps.install.outputs.tests != 'no'
         env:
           CS: ${{ steps.create.outputs.name }}
         run: |
@@ -118,23 +171,27 @@ jobs:
             mkdir -p "$RUNNER_TEMP/results" && tar -C "$RUNNER_TEMP/results" -xzf "$RUNNER_TEMP/rcvt-results.tgz"
 
       - name: Upload the results
-        if: always() && steps.create.outputs.name != ''
+        if: always() && steps.create.outputs.name != '' && steps.install.outputs.tests != 'no'
         uses: actions/upload-artifact@v4
         with:
-          name: codespaces-results
+          name: codespaces-results-${{ strategy.job-index }}
           path: ${{ runner.temp }}/results
           if-no-files-found: ignore
 
       - name: Summarise the results
         if: always() && steps.create.outputs.name != ''
+        env:
+          TESTS_SHIPPED: ${{ steps.install.outputs.tests }}
         run: |
           summary="$RUNNER_TEMP/results/rcvt-results/summary.txt"
           {
             echo "### RunCVM in GitHub Codespaces ($MACHINE, $IMAGE, $TESTS)"
             echo
-            if [ -f "$summary" ]; then echo '```'; cat "$summary"; echo '```'; else echo "No results."; fi
+            if [ "$TESTS_SHIPPED" = no ]; then
+              echo "Installed, and a Container/VM ran. Tests skipped: the image's package has no tests."
+            elif [ -f "$summary" ]; then echo '```'; cat "$summary"; echo '```'; else echo "No results."; fi
           } >>"$GITHUB_STEP_SUMMARY"
-          [ "${status:-}" = 0 ]
+          [ "$TESTS_SHIPPED" = no ] || [ "${status:-}" = 0 ]
 
       - name: Delete the codespace
         if: always() && steps.create.outputs.name != ''
