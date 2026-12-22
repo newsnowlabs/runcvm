@@ -1501,7 +1501,7 @@ Without `writeback`, the VM's writes reach the host's filesystem as each write i
 
 For volumes that several Container/VMs share, use `none`. Under `auto`, files that one Container/VM writes to a shared volume can stay invisible to the others for many seconds, far longer than its 1-second timeouts suggest; `tests/50-http-docker-swarm`, whose nodes exchange files through a shared volume, uses `none` for this reason. Where the files exchanged are few and small, as there, `none` costs little.
 
-Under every policy, programs in the VM can map files with `mmap` and `MAP_SHARED`, as databases such as containerd's do. Under `metadata` and `none`, this needs a guest kernel of 6.6 or later, and [`RUNCVM_VIRTIOFSD_ALLOW_MMAP`](#runcvm_virtiofsd_allow_mmap) not set to `0`.
+Under `auto` and `always`, programs in the VM can map files with `mmap` and `MAP_SHARED`, as databases such as containerd's do. Under `metadata` and `none`, they can do this with a guest kernel of 6.6 or later, if [`RUNCVM_VIRTIOFSD_ALLOW_MMAP`](#runcvm_virtiofsd_allow_mmap) is not `0`.
 
 Reads under `always` can be several times faster than under `none`: e.g. rereading a Debian image's `/usr`, about 230 MB, takes roughly a quarter of the time. Choose a faster policy only where its restriction holds for every file the Container/VM can see.
 
@@ -1548,7 +1548,7 @@ Under `metadata` and `none`, `virtiofsd` opens files for direct I/O, so `read()`
 - Data written through a mapping reaches the host when the program calls `msync()`, or when the VM writes the pages back.
 - A change to a mapped file from outside the VM is not visible in the mapping until a program in the VM opens the file again.
 
-With `0`, or with a guest kernel older than 6.6, a shared mapping of a file fails with `ENODEV` (`No such device`) under `metadata` and `none`. Programs that keep a database in a mapped file then fail. For example, containerd, and `dockerd`, which runs containerd, log `failed to open database file: no such device`, and `docker run` in the Container/VM fails. If the Container/VM must use one of these kernels or `0`, mount a tmpfs at the directory that holds the database files, e.g. `--tmpfs /run` for containerd's state in `/run/containerd`.
+With `0`, or with a guest kernel older than 6.6, a shared mapping of a file fails with `ENODEV` (`No such device`) under `metadata` and `none`. Programs that keep a database in a mapped file then fail. For example, containerd logs `failed to open database file: no such device`. `dockerd` runs containerd, so `docker run` in the Container/VM then fails. If the Container/VM must use one of these kernels or `0`, mount a tmpfs at the directory that holds the database files, e.g. `--tmpfs /run`.
 
 ### RUNCVM_VIRTIOFSD_NEGATIVE_TIMEOUT
 
