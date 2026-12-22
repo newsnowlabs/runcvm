@@ -59,6 +59,15 @@ fi
 # bits and file capabilities when the VM modifies a file (FUSE's KILLPRIV_V2), sparing the VM a
 # request to check for file capabilities before each write. RunCVM's virtiofsd patches (see
 # patches/virtiofsd) cover fallocate and copy_file_range, which the protocol gives no flag for.
+# RUNCVM_VIRTIOFSD_ALLOW_MMAP, which runcvm-runtime validates, is 1 (the default) or 0. Under the
+# 'metadata' and 'never' cache policies, virtiofsd opens files for direct I/O, and the VM's kernel
+# refuses a shared mapping of such a file (ENODEV) unless virtiofsd passes --allow-mmap. With it, a
+# guest kernel of 6.6 or later maps the file through its page cache, as under 'auto'; an older
+# kernel ignores it. Under 'auto' and 'always', it has no effect.
+if [ "$RUNCVM_VIRTIOFSD_ALLOW_MMAP" != "0" ]; then
+  OPTS+=(--allow-mmap)
+fi
+
 if [ "$RUNCVM_VIRTIOFSD_KILLPRIV" = "1" ]; then
   OPTS+=(--killpriv-v2)
 fi

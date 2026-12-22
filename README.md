@@ -1501,6 +1501,8 @@ Without `writeback`, the VM's writes reach the host's filesystem as each write i
 
 For volumes that several Container/VMs share, use `none`. Under `auto`, files that one Container/VM writes to a shared volume can stay invisible to the others for many seconds, far longer than its 1-second timeouts suggest; `tests/50-http-docker-swarm`, whose nodes exchange files through a shared volume, uses `none` for this reason. Where the files exchanged are few and small, as there, `none` costs little.
 
+Under every policy, programs in the VM can map files with `mmap` and `MAP_SHARED`, as databases such as containerd's do. Under `metadata` and `none`, this needs a guest kernel of 6.6 or later, and [`RUNCVM_VIRTIOFSD_ALLOW_MMAP`](#runcvm_virtiofsd_allow_mmap) not set to `0`.
+
 Reads under `always` can be several times faster than under `none`: e.g. rereading a Debian image's `/usr`, about 230 MB, takes roughly a quarter of the time. Choose a faster policy only where its restriction holds for every file the Container/VM can see.
 
 Adding `writeback` to `auto` or `always`, e.g. `--env=RUNCVM_VIRTIOFSD_CACHE=always,writeback`, launches `virtiofsd` with `--writeback`. The VM then holds writes in its own memory and passes them on to the host in batches: whenever a file is closed or synced (`fsync`), and otherwise within seconds. This makes many small writes faster, e.g. writing a file 512 bytes at a time can take as little as half as long, but makes large copies little faster. It comes with these restrictions, so use it only where nothing outside the VM reads or writes the Container/VM's files while it runs, such as a build whose output is collected after it finishes:
@@ -1533,6 +1535,20 @@ With `always` for the root filesystem, the VM may still go on seeing, for up to 
 Whitespace around each `<path>=<policy>` is ignored, such as the newlines of a YAML block scalar. Each `<path>` is a path in the container, absolute, other than `/` (however written, e.g. `/./`), without `..`, and need not exist. Two ways of writing one path, e.g. `/data` and `/data/`, name the same path, which may not be given two policies. A `<path>` applies as follows: a mount at or below it is matched when the VM first reaches it. It applies to mounts only: a directory of the root filesystem takes `RUNCVM_VIRTIOFSD_CACHE`'s policy, whatever `<path>` covers it. A `<path>` is matched against mount destinations as the kernel records them, so one leading through a symbolic link matches nothing: give the path with links resolved. A `<path>` may contain `=` (the last `=` in each entry separates it from its policy), but not `;`.
 
 This suits a Container/VM with mounts that need different trade-offs: e.g. `none` for a volume that other containers write to, for which the VM must see each change at once, and `always` for a bind mount of files that do not change while it runs. With `writeback` in `RUNCVM_VIRTIOFSD_CACHE`, a `<path>` given `auto` or `always` takes writeback's restrictions too; one given `none` or `metadata` does not.
+
+### RUNCVM_VIRTIOFSD_ALLOW_MMAP
+
+**`RUNCVM_VIRTIOFSD_ALLOW_MMAP=<0|1>`** (default `1`)
+
+Sets whether programs in the VM can map files shared (`mmap` with `MAP_SHARED`) under the `metadata` and `none` cache policies ([`RUNCVM_VIRTIOFSD_CACHE`](#runcvm_virtiofsd_cache)). With `1`, RunCVM starts `virtiofsd` with `--allow-mmap`. Under `auto` and `always`, shared mapping works with either value.
+
+Under `metadata` and `none`, `virtiofsd` opens files for direct I/O, so `read()` and `write()` go straight to the host. A mapped file is different: the VM keeps its mapped pages in memory, as it does for every file under `auto`. So, under `metadata` and `none`:
+
+- A `write()` in the VM is visible at once in a mapping of the same file in the VM.
+- Data written through a mapping reaches the host when the program calls `msync()`, or when the VM writes the pages back.
+- A change to a mapped file from outside the VM is not visible in the mapping until a program in the VM opens the file again.
+
+With `0`, or with a guest kernel older than 6.6, a shared mapping of a file fails with `ENODEV` (`No such device`) under `metadata` and `none`. Programs that keep a database in a mapped file then fail. For example, containerd, and `dockerd`, which runs containerd, log `failed to open database file: no such device`, and `docker run` in the Container/VM fails. If the Container/VM must use one of these kernels or `0`, mount a tmpfs at the directory that holds the database files, e.g. `--tmpfs /run` for containerd's state in `/run/containerd`.
 
 ### RUNCVM_VIRTIOFSD_NEGATIVE_TIMEOUT
 
