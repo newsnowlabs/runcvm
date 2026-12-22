@@ -17,7 +17,7 @@
   error from runcvm-runtime.
 - RUNCVM_VIRTIOFSD_SUBMOUNT_CACHE other than a cache policy: creation
   fails (125), with the error from runcvm-runtime.
-- RUNCVM_VIRTIOFSD_ALLOW_MMAP other than 0 or 1: creation fails (125), with
+- RUNCVM_VIRTIOFSD_SHARED_MMAP other than 0 or 1: creation fails (125), with
   the error from runcvm-runtime.
 - RUNCVM_VIRTIOFSD_KILLPRIV other than 0 or 1: creation fails (125), with
   the error from runcvm-runtime.
@@ -59,8 +59,8 @@ CASES = [
      "RunCVM: Error: RUNCVM_VIRTIOFSD_CACHE_PATHS gives '/data' two cache policies"),
     ("virtiofsd-submount-cache", ["--env=RUNCVM_VIRTIOFSD_SUBMOUNT_CACHE=writeback"], 125,
      "RunCVM: Error: RUNCVM_VIRTIOFSD_SUBMOUNT_CACHE 'writeback' invalid"),
-    ("virtiofsd-allow-mmap", ["--env=RUNCVM_VIRTIOFSD_ALLOW_MMAP=yes"], 125,
-     "RunCVM: Error: RUNCVM_VIRTIOFSD_ALLOW_MMAP 'yes' invalid (should be 0 or 1)"),
+    ("virtiofsd-shared-mmap", ["--env=RUNCVM_VIRTIOFSD_SHARED_MMAP=yes"], 125,
+     "RunCVM: Error: RUNCVM_VIRTIOFSD_SHARED_MMAP 'yes' invalid (should be 0 or 1)"),
     ("virtiofsd-killpriv", ["--env=RUNCVM_VIRTIOFSD_KILLPRIV=yes"], 125,
      "RunCVM: Error: RUNCVM_VIRTIOFSD_KILLPRIV 'yes' invalid (should be 0 or 1)"),
     ("virtiofsd-negative-timeout", ["--env=RUNCVM_VIRTIOFSD_NEGATIVE_TIMEOUT=1s"], 125,

@@ -1501,7 +1501,7 @@ Without `writeback`, the VM's writes reach the host's filesystem as each write i
 
 For volumes that several Container/VMs share, use `none`. Under `auto`, files that one Container/VM writes to a shared volume can stay invisible to the others for many seconds, far longer than its 1-second timeouts suggest; `tests/50-http-docker-swarm`, whose nodes exchange files through a shared volume, uses `none` for this reason. Where the files exchanged are few and small, as there, `none` costs little.
 
-Under `auto` and `always`, programs in the VM can map files with `mmap` and `MAP_SHARED`, as databases such as containerd's do. Under `metadata` and `none`, they can do this with a guest kernel of 6.6 or later, if [`RUNCVM_VIRTIOFSD_ALLOW_MMAP`](#runcvm_virtiofsd_allow_mmap) is not `0`.
+Under `auto` and `always`, programs in the VM can map files with `mmap` and `MAP_SHARED`, as databases such as containerd's do. Under `metadata` and `none`, they can do this with a guest kernel of 6.6 or later, if [`RUNCVM_VIRTIOFSD_SHARED_MMAP`](#runcvm_virtiofsd_shared_mmap) is not `0`.
 
 Reads under `always` can be several times faster than under `none`: e.g. rereading a Debian image's `/usr`, about 230 MB, takes roughly a quarter of the time. Choose a faster policy only where its restriction holds for every file the Container/VM can see.
 
@@ -1536,9 +1536,9 @@ Whitespace around each `<path>=<policy>` is ignored, such as the newlines of a Y
 
 This suits a Container/VM with mounts that need different trade-offs: e.g. `none` for a volume that other containers write to, for which the VM must see each change at once, and `always` for a bind mount of files that do not change while it runs. With `writeback` in `RUNCVM_VIRTIOFSD_CACHE`, a `<path>` given `auto` or `always` takes writeback's restrictions too; one given `none` or `metadata` does not.
 
-### RUNCVM_VIRTIOFSD_ALLOW_MMAP
+### RUNCVM_VIRTIOFSD_SHARED_MMAP
 
-**`RUNCVM_VIRTIOFSD_ALLOW_MMAP=<0|1>`** (default `1`)
+**`RUNCVM_VIRTIOFSD_SHARED_MMAP=<0|1>`** (default `1`)
 
 Sets whether programs in the VM can map files shared (`mmap` with `MAP_SHARED`) under the `metadata` and `none` cache policies ([`RUNCVM_VIRTIOFSD_CACHE`](#runcvm_virtiofsd_cache)). With `1`, RunCVM starts `virtiofsd` with `--allow-mmap`. Under `auto` and `always`, shared mapping works with either value.
 
