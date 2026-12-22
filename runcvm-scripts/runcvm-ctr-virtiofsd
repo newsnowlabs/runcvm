@@ -63,6 +63,12 @@ if [ "$RUNCVM_VIRTIOFSD_KILLPRIV" = "1" ]; then
   OPTS+=(--killpriv-v2)
 fi
 
+# RUNCVM_VIRTIOFSD_SHARED_MMAP (default 1): under the 'metadata' and 'none' cache policies, the
+# VM's kernel refuses shared mappings (ENODEV) without --allow-mmap. Kernels before 6.6 ignore it.
+if [ "$RUNCVM_VIRTIOFSD_SHARED_MMAP" != "0" ]; then
+  OPTS+=(--allow-mmap)
+fi
+
 # RUNCVM_VIRTIOFSD_POLL=<none|fixed|adaptive> and RUNCVM_VIRTIOFSD_POLL_US=<microseconds>, which
 # runcvm-runtime validates, set how virtiofsd polls the VM's request queue after it runs dry, before
 # waiting to be notified (RunCVM's virtiofsd patches 0013 and 0014): RUNCVM_VIRTIOFSD_POLL_US is

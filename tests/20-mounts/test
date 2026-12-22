@@ -46,6 +46,12 @@ container over virtiofs:
   appended to a file in it from another container between two appends in
   the VM is kept, and data the VM writes to a file there is on the host
   while the VM still holds the file open.
+- With RUNCVM_VIRTIOFSD_CACHE=none, virtiofsd runs with --allow-mmap, and
+  a program in the VM maps a file shared, in a volume and in the root
+  filesystem: a write() to the file is visible at once in the mapping, and
+  data written through the mapping is on the host after msync().
+  With RUNCVM_VIRTIOFSD_SHARED_MMAP=0 as well, virtiofsd runs without
+  --allow-mmap, and the shared mappings fail with ENODEV.
 
 The expected values describe current behaviour. A change to it must update
 them deliberately.
@@ -65,7 +71,26 @@ VM = ["--runtime=" + t.RUNTIME, *t.vm_opts()]
 # virtiofsd's options or caching passes them before its own, so that settings the runner gives
 # every Container/VM do not change what it checks.
 VIRTIOFSD_DEFAULTS = ["--env=RUNCVM_VIRTIOFSD_%s=" % s
-                      for s in ("CACHE", "CACHE_PATHS", "NEGATIVE_TIMEOUT", "SUBMOUNT_CACHE")]
+                      for s in ("CACHE", "CACHE_PATHS", "NEGATIVE_TIMEOUT", "SHARED_MMAP",
+                                "SUBMOUNT_CACHE")]
+MMAP_IMAGE = "python:3.13-alpine"
+# Maps each file named shared, after writing it; writes 'PWRT' to it with write() and prints what the
+# mapping shows, then writes 'MAPW' through the mapping and calls msync(). Prints the error's name
+# for a file it cannot map.
+MMAP_SCRIPT = """
+import errno, mmap, os, sys
+for path in sys.argv[1:]:
+    try:
+        with open(path, 'w+b') as f:
+            f.write(b'orig' + b'.' * 4092); f.flush()
+            m = mmap.mmap(f.fileno(), 4096, mmap.MAP_SHARED)
+            fd = os.open(path, os.O_WRONLY); os.pwrite(fd, b'PWRT', 0); os.close(fd)
+            seen = m[0:4].decode()
+            m[4:8] = b'MAPW'; m.flush(); m.close()
+        print(seen)
+    except OSError as e:
+        print(errno.errorcode.get(e.errno, e.errno))
+"""
 
 
 def start(label, *opts, image=("alpine", "sleep", "600")):
@@ -368,10 +393,52 @@ def case_negative_timeout_per_mount():
     ]
 
 
+def case_shared_mmap():
+    def one(allow):
+        """(allow, 'docker top' output, the script's result, the volume file's first 8 bytes), or
+        (allow, None, None, None) if the Container/VM did not start."""
+        volume = t.unique("shared-mmap-" + (allow or "default"))
+        t.volume_create(volume)
+        name = start("shared-mmap-" + (allow or "default"), *VIRTIOFSD_DEFAULTS, "-v", volume + ":/vol",
+                     "--env=RUNCVM_VIRTIOFSD_CACHE=none",
+                     *(["--env=RUNCVM_VIRTIOFSD_SHARED_MMAP=" + allow] if allow else []),
+                     image=("--pull=never", MMAP_IMAGE, "sleep", "600"))
+        if not name:
+            return allow, None, None, None
+        top = t.docker("top", name).stdout
+        mapped = ex(name, "python3", "-c", MMAP_SCRIPT, "/vol/f", "/root-file")
+        return allow, top, mapped, (t.volume_read(volume, "f") or "")[:8]
+
+    if t.pull_images([MMAP_IMAGE]):
+        return []
+    results = []
+    for allow, top, mapped, host in t.parallel(one, ["", "0"], remove=True):
+        label = "shared mmap, cache=none, RUNCVM_VIRTIOFSD_SHARED_MMAP=%s" % (allow or "unset")
+        if top is None:
+            results.append((label + ": Container/VM started", True, False))
+            continue
+        option = any("virtiofsd" in line and "--allow-mmap" in line for line in top.splitlines())
+        context = "exit status %d\n%s" % (mapped.returncode, mapped.stdout)
+        if allow == "0":
+            results += [
+                (label + ": virtiofsd runs without --allow-mmap", False, option, virtiofsd_lines(top)),
+                (label + ": shared mappings (volume, root filesystem) fail", ["ENODEV", "ENODEV"],
+                 mapped.stdout.split(), context),
+            ]
+        else:
+            results += [
+                (label + ": virtiofsd runs with --allow-mmap", True, option, virtiofsd_lines(top)),
+                (label + ": write() visible in the shared mappings (volume, root filesystem)",
+                 ["PWRT", "PWRT"], mapped.stdout.split(), context),
+                (label + ": data written through the mapping is on the host", "PWRTMAPW", host),
+            ]
+    return results
+
 for results in t.parallel(lambda f: f(), [case_volume_and_binds, case_shared_volume, case_writeback,
                                           case_submount_cache, case_cache_paths,
                                           case_negative_timeout, case_negative_timeout_per_mount,
-                                          case_writeback_submount_none, case_queue_poll],
+                                          case_writeback_submount_none, case_queue_poll,
+                                          case_shared_mmap],
                           remove=True):
     # A result may hold a fourth item: the context logged if its check fails.
     for desc, expected, actual, *context in results:
