@@ -397,7 +397,7 @@ def case_shared_mmap():
     def one(allow):
         """(allow, 'docker top' output, the script's result, the volume file's first 8 bytes), or
         (allow, None, None, None) if the Container/VM did not start."""
-        volume = t.unique("mmap")
+        volume = t.unique("shared-mmap-" + (allow or "default"))
         t.volume_create(volume)
         name = start("shared-mmap-" + (allow or "default"), *VIRTIOFSD_DEFAULTS, "-v", volume + ":/vol",
                      "--env=RUNCVM_VIRTIOFSD_CACHE=none",
