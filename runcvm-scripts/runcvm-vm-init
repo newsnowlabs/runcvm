@@ -436,9 +436,8 @@ do
     ip -6 route add "$DOCKER_RT6_NET" via "$DOCKER_RT6_GW" dev "$DOCKER_RT6_DEV" || true
 done </.runcvm/network/routes6
 
-# Mount the VM's resolv.conf, where runcvm-ctr-entrypoint wrote one (with $RUNCVM_DNS_IP in place of
-# Docker's embedded DNS server), over /etc/resolv.conf: the container's resolv.conf, which the
-# engine always provides. Without one, the VM uses the container's resolv.conf as it is.
+# Mount the VM's resolv.conf, where runcvm-ctr-entrypoint wrote one, over the container's
+# /etc/resolv.conf. Without one, the VM uses the container's file as it is.
 if [ -f /.runcvm/resolv.conf ]; then
   mount -i --options-source=disable --bind /.runcvm/resolv.conf /etc/resolv.conf || \
     vm_init_error "/.runcvm/resolv.conf cannot be mounted over /etc/resolv.conf"

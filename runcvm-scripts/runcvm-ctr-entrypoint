@@ -393,15 +393,10 @@ do
 
 done
 
-# Docker's embedded DNS server, 127.0.0.11, is reachable only in the container, so where it is the
-# container's DNS server, the VM gets a resolv.conf that names $RUNCVM_DNS_IP in its place, which
-# dnsmasq answers, forwarding to 127.0.0.11. Other DNS servers (e.g. on the default bridge network),
-# the VM queries directly, with the container's resolv.conf.
-#
-# The container's resolv.conf is the file that the engine bind-mounts at /etc/resolv.conf, which the
-# runtime moves to /vm/etc/resolv.conf. RunCVM writes neither that file nor the image's own
-# /etc/resolv.conf: it writes the VM's resolv.conf to /.runcvm/resolv.conf, which runcvm-vm-init
-# bind-mounts over /etc/resolv.conf in the VM.
+# Docker's embedded DNS server, 127.0.0.11, is reachable only in the container. Where it is the
+# container's DNS server, RunCVM writes the container's resolv.conf (/vm/etc/resolv.conf) with
+# $RUNCVM_DNS_IP in its place to /.runcvm/resolv.conf, which runcvm-vm-init mounts in the VM, and
+# dnsmasq answers that address. Elsewhere, the VM queries the container's DNS servers directly.
 RUNCVM_DNS=0
 if busybox grep -qE '^nameserver[[:space:]]+127\.0\.0\.11([[:space:]]|$)' /vm/etc/resolv.conf; then
   RUNCVM_DNS=1

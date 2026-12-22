@@ -142,7 +142,7 @@ def case_resolv_conf(args):
             ("%s, %s: 'docker diff' does not list /etc/resolv.conf" % (label, when), False, resolv_conf_changed(name)),
         ]
         if user_defined:
-            checks.append(("%s, %s: the VM resolves another container's name" % (label, when), True, resolves_peer(name)))
+            checks.append(("%s, %s: the VM resolves another container's name" % (label, when), True, *resolves_peer(name)))
     return checks
 
 
