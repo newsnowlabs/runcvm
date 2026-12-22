@@ -14,6 +14,13 @@
   with and without --init, 'docker diff' does not list /etc/resolv.conf,
   and after 'docker restart' the VM's DNS server is as before and the VM
   still resolves another container's name on a user-defined network.
+- On a user-defined network, without and with --dns, RunCVM installs the
+  source NAT rules for Docker's DNS in the container's network namespace
+  where a standard container's resolv.conf names Docker's embedded server
+  and its '# ExtServers:' line is missing or lists an IPv4 server not
+  marked host(...), and installs none elsewhere. A runc container that
+  shares the Container/VM's network namespace lists the rules with the
+  package's nft.
 - A malformed or non-unicast RUNCVM_DNS_IP, or one in 0.0.0.0/8 or
   127.0.0.0/8, fails Container/VM creation with an error naming it.
 - RunCVM's bridge in the container has the address RUNCVM_BRIDGE_IP
@@ -24,6 +31,7 @@
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -146,6 +154,47 @@ def case_resolv_conf(args):
     return checks
 
 
+def dns_nat_expected(resolv_conf):
+    """Whether RunCVM source-NATs Docker's DNS queries for a container given resolv_conf: where it
+    names Docker's embedded server, and its '# ExtServers:' line is missing or lists an IPv4 server
+    not marked host(...)."""
+    if "127.0.0.11" not in nameservers(resolv_conf):
+        return False
+    for line in resolv_conf.splitlines():
+        if re.match(r"#\s*ExtServers:", line):
+            servers = line.split("[", 1)[-1].split("]", 1)[0].split()
+            return any(re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", s) for s in servers)
+    return True
+
+
+def dns_nat_rules(name):
+    """Whether RunCVM's nft rules for Docker's DNS are in container name's network namespace, as a
+    runc container that shares it lists them with the package's nft; and the rules, as context."""
+    r = t.docker("run", "--rm", *t.labels(), "--runtime=runc", "--network", "container:" + name,
+                 "--cap-add", "NET_ADMIN", "-v", "/opt/runcvm:/.runcvm/guest:ro", "alpine",
+                 "/.runcvm/guest/usr/sbin/nft", "list", "ruleset")
+    rules = [line.strip() for line in r.stdout.splitlines() if "Docker's DNS" in line]
+    if r.returncode != 0:
+        return None, "'nft list ruleset' failed, exit status %d\n%s" % (r.returncode, r.stdout)
+    return bool(rules), "\n".join(rules) or "(none)"
+
+
+def case_dns_nat(args):
+    label, opts = args
+    resolv_conf = t.docker("run", "--rm", *t.labels(), "--network", network, *opts, "alpine", "cat",
+                           "/etc/resolv.conf").stdout
+    name = t.unique("dns-nat-" + label.replace(" ", "-").replace("--", ""))
+    t.cleanup_container(name)
+    r = t.docker("run", "-d", "--name", name, *t.labels(), *VM, "--network", network, *opts, "alpine",
+                 "sleep", "600")
+    if r.returncode != 0 or not t.wait_for_exec(name, BOOT_TIMEOUT):
+        return [("DNS source NAT, %s: Container/VM starts and 'docker exec' works" % label, True, False)]
+    installed, rules = dns_nat_rules(name)
+    return [("DNS source NAT, %s: rules installed as a standard container's resolv.conf implies" % label,
+             dns_nat_expected(resolv_conf), installed,
+             "a standard container's resolv.conf:\n%s\nthe rules:\n%s" % (resolv_conf, rules))]
+
+
 def case_rejected(args):
     index, value = args
     name = t.unique("bad-%d" % index)
@@ -179,6 +228,7 @@ results += t.parallel(case_resolv_conf, [("user-defined network", [], True),
                                          ("user-defined network, --init", ["--init"], True),
                                          ("default network", [], False),
                                          ("default network, --init", ["--init"], False)])
+results += t.parallel(case_dns_nat, [("no --dns", []), ("--dns 192.0.2.53", ["--dns=192.0.2.53"])])
 results += [case_rejected(v) for v in enumerate(("bogus", "127.0.0.1", "0.1.2.3", "224.0.0.1", "169.254.300.1",
                                                    "169.254.053.53"))]
 results += [case_bridge_rejected(v) for v in enumerate((["RUNCVM_BRIDGE_IP=bogus"], ["RUNCVM_BRIDGE_IP=127.0.0.2"],
