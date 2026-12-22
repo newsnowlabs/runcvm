@@ -63,11 +63,8 @@ if [ "$RUNCVM_VIRTIOFSD_KILLPRIV" = "1" ]; then
   OPTS+=(--killpriv-v2)
 fi
 
-# RUNCVM_VIRTIOFSD_SHARED_MMAP, which runcvm-runtime validates, is 1 (the default) or 0. Under the
-# 'metadata' and 'none' cache policies, virtiofsd opens files for direct I/O, and the VM's kernel
-# refuses a shared mapping of such a file (ENODEV) unless virtiofsd passes --allow-mmap. With it, a
-# guest kernel of 6.6 or later maps the file through its page cache, as under 'auto'; an older
-# kernel ignores it. Under 'auto' and 'always', it has no effect.
+# RUNCVM_VIRTIOFSD_SHARED_MMAP (default 1): under the 'metadata' and 'none' cache policies, the
+# VM's kernel refuses shared mappings (ENODEV) without --allow-mmap. Kernels before 6.6 ignore it.
 if [ "$RUNCVM_VIRTIOFSD_SHARED_MMAP" != "0" ]; then
   OPTS+=(--allow-mmap)
 fi

@@ -906,8 +906,7 @@ almalinux|fedora|ol) RUNCVM_KERNEL_OS_KERNEL_PATH="/boot/vmlinuz"
     error "RUNCVM_VIRTIOFSD_NEGATIVE_TIMEOUT '$RUNCVM_VIRTIOFSD_NEGATIVE_TIMEOUT' invalid (should be a number of seconds from 0 to 86400, e.g. 1 or 0.5)"
   fi
 
-  # RUNCVM_VIRTIOFSD_SHARED_MMAP: whether virtiofsd lets the VM map files shared under the 'metadata'
-  # and 'none' cache policies (1, the default; see runcvm-ctr-virtiofsd) or not (0).
+  # RUNCVM_VIRTIOFSD_SHARED_MMAP: 0 or 1 (the default); see runcvm-ctr-virtiofsd.
   RUNCVM_VIRTIOFSD_SHARED_MMAP="$(get_config_env 'RUNCVM_VIRTIOFSD_SHARED_MMAP')"
   case "$RUNCVM_VIRTIOFSD_SHARED_MMAP" in
     ''|0|1) ;;
