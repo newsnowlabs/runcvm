@@ -1351,6 +1351,56 @@ elif [ "$COMMAND" = "exec" ]; then
   fi
   
   debug && busybox cp -a $PROCESS "$RUNCVM_DEBUG_DIR/process.json-$$-2"
+elif [ "$COMMAND" = "update" ]; then
+
+  debug && log "Command: update"
+
+  # USAGE:
+  #   runc update [command options] <container-id>
+  #
+  # The new resources come as OCI JSON (--resources <file>, or - for stdin), as Docker and Podman
+  # give them, or as options (e.g. --memory). Each names only the resources that change.
+  #
+  # A Container/VM's VM keeps the memory and CPUs that it starts with, and its container's memory
+  # limit and CPU quota include RunCVM's allowance for QEMU and virtiofsd: a lower limit can get
+  # QEMU killed when the VM uses its memory. So any change to the memory or CPU resources (the
+  # cgroup cpu and cpuset controllers, both under OCI's "cpu") fails, and runc does not run.
+  # Other changes (e.g. --pids-limit) go to runc unchanged.
+  RESOURCES=
+  DENIED=()
+  while [ $# -gt 0 ]
+  do
+    case "$1" in
+      --resources|-r) RESOURCES="$2"; shift ;;
+      --resources=*) RESOURCES="${1#*=}" ;;
+      --memory|--memory-swap|--memory-reservation|--kernel-memory|--kernel-memory-tcp|--cpu-*|--cpuset-*) DENIED+=("$1"); shift ;;
+      --memory=*|--memory-swap=*|--memory-reservation=*|--kernel-memory=*|--kernel-memory-tcp=*|--cpu-*=*|--cpuset-*=*) DENIED+=("${1%%=*}") ;;
+    esac
+    shift
+  done
+
+  if [ "$RESOURCES" = "-" ]; then
+    RESOURCES_JSON=$(busybox cat)
+  elif [ -n "$RESOURCES" ]; then
+    RESOURCES_JSON=$(busybox cat "$RESOURCES") || error "cannot read the resources file '$RESOURCES'"
+  fi
+
+  if [ -n "$RESOURCES" ]; then
+    FIELDS=$(jq -r '[(.memory | objects | to_entries[] | select(.value != null) | "memory." + .key),
+         (.cpu | objects | to_entries[] | select(.value != null) | "cpu." + .key)] | join(" ")' <<<"$RESOURCES_JSON") \
+      || error "cannot parse the resources given to 'update'"
+    [ -n "$FIELDS" ] && DENIED+=($FIELDS)
+  fi
+
+  if [ ${#DENIED[@]} -gt 0 ]; then
+    error "a Container/VM's memory and CPU resources cannot change after it is created, as its VM keeps the memory and CPUs it starts with (${DENIED[*]}); create a new Container/VM with the new resources"
+  fi
+
+  if [ "$RESOURCES" = "-" ]; then
+    debug && log "--- LOG ENDS ---"
+    PATH="$HOST_PATH" exec "$RUNC" "${COMMAND_LINE[@]}" <<<"$RESOURCES_JSON"
+  fi
+
 fi
 
 debug && log "--- LOG ENDS ---"

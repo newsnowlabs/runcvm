@@ -14,6 +14,11 @@
   --cpus's CPU count. Without --cpus, there is no quota. (Checked where the host uses
   cgroup v2.)
 - RUNCVM_KERNEL_APPEND is appended to the VM kernel's command line.
+- 'docker update' of a memory or CPU resource (--memory, --memory-swap,
+  --cpus, --cpu-shares, --cpuset-cpus) fails, with RunCVM's error, and the
+  container's limits and the engine's record of them stay as they were;
+  'docker update --pids-limit' still sets the container's pids.max.
+  (Checked where the host uses cgroup v2.)
 - The VM kernel's command line has initramfs_async=0.
 
 The expected values describe current behaviour. A change to it must update
@@ -65,16 +70,22 @@ awk 'NR == FNR { before[$1] = $2; next } $2 - before[$1] < %d { idle = idle " " 
 """ % (BUSY_SECONDS, BUSY_SECONDS * 100 // 10)
 
 
-def cpu_max(container):
-    """The container's cgroup v2 cpu.max ('<quota> <period>'), read on the host; None without cgroup v2."""
+def cgroup_file(container, name):
+    """The container's cgroup v2 file <name> (e.g. 'cpu.max'), read on the host, with its words
+    joined by single spaces; None without cgroup v2."""
     pid = t.docker("inspect", "-f", "{{.State.Pid}}", container).stdout.strip()
     try:
         with open("/proc/%s/cgroup" % pid) as f:
             path = [line.split(":", 2)[2] for line in f.read().splitlines() if line.startswith("0::")][0]
-        with open("/sys/fs/cgroup%s/cpu.max" % path) as f:
+        with open("/sys/fs/cgroup%s/%s" % (path, name)) as f:
             return " ".join(f.read().split())
     except (OSError, IndexError):
         return None
+
+
+def cpu_max(container):
+    """The container's cgroup v2 cpu.max ('<quota> <period>'); None without cgroup v2."""
+    return cgroup_file(container, "cpu.max")
 
 
 def run(case):
@@ -118,5 +129,45 @@ for (name, opts, cpus, memory, quota), result in zip(CASES, t.parallel(run, CASE
     if name == "kernel-append":
         t.check("%s: argument on the kernel command line" % name, True, "runcvm.test=marker" in cmdline.split(),
                 context=cmdline)
+
+# 'docker update': (name, options) of each update that RunCVM refuses.
+UPDATE_DENIED = [
+    ("memory", ["--memory=1g"]),
+    ("memory-swap", ["--memory=768m", "--memory-swap=1g"]),
+    ("cpus", ["--cpus=1"]),
+    ("cpu-shares", ["--cpu-shares=512"]),
+    ("cpuset-cpus", ["--cpuset-cpus=0"]),
+    ("memory-and-pids-limit", ["--memory=1g", "--pids-limit=300"]),
+]
+UPDATE_ERROR = "memory and CPU resources cannot change after it is created"
+LIMITS = ("memory.max", "memory.swap.max", "cpu.max", "cpu.weight", "cpuset.cpus", "pids.max")
+RECORD = "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.CpuQuota}} " \
+         "{{.HostConfig.CpuShares}} {{.HostConfig.CpusetCpus}}"
+
+container = t.unique("update")
+t.cleanup_container(container)
+r = t.docker("run", "-d", "--name", container, *t.labels(), "--runtime=" + t.RUNTIME,
+             *t.vm_opts(size=False), "--cpus=2", "--memory=768m", "alpine", "sleep", "600")
+if r.returncode != 0 or not t.wait_for_exec(container, BOOT_TIMEOUT):
+    t.check("update: Container/VM started", True, False)
+elif cpu_max(container) is None:
+    t.log("update: container's cgroup not readable (cgroup v1?); 'docker update' not checked")
+else:
+    limits = {f: cgroup_file(container, f) for f in LIMITS}
+    record = t.docker("inspect", "-f", RECORD, container).stdout.strip()
+    for name, opts in UPDATE_DENIED:
+        r = t.docker("update", *opts, container)
+        t.check("update %s: fails" % name, True, r.returncode != 0, context=r.stdout)
+        t.check("update %s: RunCVM's error" % name, True, UPDATE_ERROR in r.stdout,
+                context=r.stdout)
+        t.check("update %s: container's limits unchanged" % name, limits,
+                {f: cgroup_file(container, f) for f in LIMITS})
+        t.check("update %s: engine's record unchanged" % name, record,
+                t.docker("inspect", "-f", RECORD, container).stdout.strip())
+    r = t.docker("update", "--pids-limit=200", container)
+    t.check("update pids-limit: succeeds", 0, r.returncode, context=r.stdout)
+    t.check("update pids-limit: container's pids.max", "200", cgroup_file(container, "pids.max"))
+    t.check("update pids-limit: VM still answers", True, t.wait_for_exec(container, 30))
+t.docker("rm", "-f", container)
 
 t.finish()
