@@ -393,18 +393,16 @@ do
 
 done
 
-# FIXME: Bind-mount /etc/resolv.conf as well as /vm/etc/resolv.conf to prevent them showing in 'docker diff'
-cat /vm/etc/resolv.conf >/etc/resolv.conf
-
-# Docker's embedded DNS server, 127.0.0.11, is reachable only in the container, so where it is the
-# container's DNS server, it is rewritten in the VM's resolv.conf to $RUNCVM_DNS_IP, which dnsmasq
-# answers, forwarding to 127.0.0.11. Other DNS servers (e.g. on the default bridge network), the
-# VM queries directly.
+# Docker's embedded DNS server, 127.0.0.11, is reachable only in the container. Where it is the
+# container's DNS server, RunCVM writes the container's resolv.conf (/vm/etc/resolv.conf) with
+# $RUNCVM_DNS_IP in its place to /.runcvm/resolv.conf, which runcvm-vm-init mounts in the VM, and
+# dnsmasq answers that address. Elsewhere, the VM queries the container's DNS servers directly.
 RUNCVM_DNS=0
 if busybox grep -qE '^nameserver[[:space:]]+127\.0\.0\.11([[:space:]]|$)' /vm/etc/resolv.conf; then
   RUNCVM_DNS=1
-  RESOLV_CONF_NEW=$(busybox sed -r "s/127.0.0.11/$RUNCVM_DNS_IP/" /vm/etc/resolv.conf)
-  echo "$RESOLV_CONF_NEW" >/vm/etc/resolv.conf
+  # Mode 0644, so that every user in the VM can read it. umask, not chmod: RUNCVM_SECCOMP=minimal
+  # allows no chmod call on x86-64.
+  (umask 022 && busybox sed -r "s/^(nameserver[[:space:]]+)127\.0\.0\.11([[:space:]]|$)/\1$RUNCVM_DNS_IP\2/" /vm/etc/resolv.conf >/.runcvm/resolv.conf)
 fi
 
 # Where the interface carrying RunCVM's own traffic with the VM ($DOCKER_SVC_IF, above) is a macvlan
@@ -514,7 +512,7 @@ DNS_NAT_PORTS="61000-65535"
 DNS_NAT_SERVERS=""
 DNS_NAT=0
 if [ "$RUNCVM_DNS" = "1" ]; then
-  DNS_EXT_LINE=$(busybox grep -E '^#[[:space:]]*ExtServers:' /etc/resolv.conf | busybox head -n 1) || true
+  DNS_EXT_LINE=$(busybox grep -E '^#[[:space:]]*ExtServers:' /vm/etc/resolv.conf | busybox head -n 1) || true
   if [ -z "$DNS_EXT_LINE" ]; then
     DNS_NAT=1
   else
@@ -663,8 +661,9 @@ fi
 # the container's DNS servers itself, and nothing in the container needs dnsmasq: the container's
 # own resolv.conf names those servers.
 # '-C /dev/null' keeps it from reading the image's /etc/dnsmasq.conf (and any conf-dir it names).
+# '-r /vm/etc/resolv.conf' gives it the container's resolv.conf (see above), not the image's.
 if [ "$RUNCVM_DNS" = "1" ]; then
-  dnsmasq -C /dev/null -u root --no-hosts
+  dnsmasq -C /dev/null -r /vm/etc/resolv.conf -u root --no-hosts
 fi
 
 # LAUNCH VIRTIOFSD
