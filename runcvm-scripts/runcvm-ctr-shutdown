@@ -29,7 +29,7 @@ $RUNCVM_GUEST/bin/busybox touch /.runcvm/state/stopping
 mode=${RUNCVM_SHUTDOWN:-auto}
 if [ "$mode" = "auto" ]; then
   mode=all
-  f=/.runcvm/vm/state/shutdown
+  f=/.runcvm/vm/shutdown
   [ -f "$f" ] && ! [ -L "$f" ] && read -r -n 16 mode <"$f"
   [[ "$mode" =~ ^(busybox|systemd|all)$ ]] || mode=all
 fi

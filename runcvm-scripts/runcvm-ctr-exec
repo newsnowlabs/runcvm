@@ -85,7 +85,7 @@ do
   fi
 
   # runcvm-vm-init creates this file just before it starts dropbear.
-  if [ -f /.runcvm/vm/state/dropbear-starting ]; then
+  if [ -f /.runcvm/vm/dropbear-starting ]; then
     echo "Error: RunCVM VM's dropbear not ready after 30 seconds" >&2
   else
     echo "Error: RunCVM VM not started after 30 seconds" >&2
