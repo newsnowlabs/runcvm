@@ -36,7 +36,7 @@ Nothing is created until phases 1 to 3 have passed, so an invalid plan anywhere 
 
 **Paths are escaped in every file passed to the VM.** Disk destinations may not contain whitespace or `\`, but container mountpoints and tmpfs destinations may contain spaces and `\`. Every path in those files uses fstab's octal escapes for space and `\` (and, as a safeguard, for tab and newline, which the rule above keeps out), and each reader decodes each field exactly once. `runcvm-runtime` escapes each tmpfs field before joining the fields.
 
-**Held mounts in the VM's fstab: `RUNCVM_FSTAB`.** With `disks`, the default, each held mount appears in `/etc/fstab` only as a comment, and its holding tmpfs is detached after boot, leaving nothing of it behind. With `all`, each appears as a bind mount from its slot in `/.runcvm/submounts`, which stays mounted, so that `mount -a` and systemd can mount it again; an image without `/etc/fstab` is given one. Either way, once held, each mount's original is detached from its path, so the mount table shows one mount at each path, as `mount -a` and systemd's `umount` expect.
+**Held mounts in the VM's fstab: `RUNCVM_FSTAB`.** With `disks`, the default, each held mount appears in `/etc/fstab` only as a comment, and its holding tmpfs is detached after boot, leaving nothing of it behind. With `all`, each appears as a bind mount from its slot in `/.runcvm/vm/submounts`, which stays mounted, so that `mount -a` and systemd can mount it again; an image without `/etc/fstab` is given one. Either way, once held, each mount's original is detached from its path, so the mount table shows one mount at each path, as `mount -a` and systemd's `umount` expect.
 
 ## Out of scope: a second boot in one Container/VM
 

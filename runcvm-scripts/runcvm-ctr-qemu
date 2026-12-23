@@ -444,7 +444,7 @@ disk_prealloc() {
 #
 # Nothing is created until every check has passed: disk_parse, tmpfs_parse, plan_check and
 # plan_mounts write nothing; disks_create creates the destinations and disks; write_manifests
-# writes /.runcvm/fstab and the other files runcvm-vm-init reads, and the mount points it needs.
+# writes /.runcvm/fstab and the other files runcvm-vm-init reads.
 
 # Argument, in positional form: <src>,<dst>[:<dst2>:...],<fs>[,<size>][,layout=subdirs|root][,prealloc=on|off]
 # e.g. /volume/disk1,/var/lib/docker:/var/lib/containerd:/home,ext4,5G
@@ -461,7 +461,7 @@ disk_prealloc() {
 # the disk is recorded in /.runcvm/disks-populate, for runcvm-vm-init to populate.
 #
 # A disk with layout 'subdirs' (the default for a new disk) holds each destination's contents in its
-# own top-level directory, named by disk_subdir. It is mounted at /.runcvm/disks/<id>, and each
+# own top-level directory, named by disk_subdir. It is mounted at /.runcvm/vm/disks/<id>, and each
 # directory is bind-mounted over its destination.
 #
 # A disk with layout 'root' has exactly one destination, holds its contents at its root, and is
@@ -922,7 +922,7 @@ plan_check() {
 # - Held mounts: each container mount strictly below a disk's or tmpfs mount's destination would be
 #   hidden by that mount, so is held during boot, and mounted again over it, as Docker mounts a
 #   deeper mount over a shallower one. A container mount at a disk's destination is not: the disk is
-#   mounted over it. Each held mount gets the next ID, its slot in /.runcvm/submounts (see
+#   mounted over it. Each held mount gets the next ID, its slot in /.runcvm/vm/submounts (see
 #   runcvm-vm-init), and a 'held' mount row.
 #
 # - MOUNT_ORDER: the mount rows in order of depth (the number of components of each path), and
@@ -1196,26 +1196,17 @@ do_root_disk() {
 }
 
 # Writes /.runcvm/fstab, for runcvm-vm-init to mount in order, as MOUNT_ORDER lists the mounts:
-# first each disk with layout 'subdirs' at /.runcvm/disks/<id>, the source of its destinations' bind
+# first each disk with layout 'subdirs' at /.runcvm/vm/disks/<id>, the source of its destinations' bind
 # mounts; then each mount at its path, in order of depth. Nothing is written where there are no
 # mounts.
 #
 # Each held mount is listed in /.runcvm/held-mounts, one line each, <id> <path>, for runcvm-vm-init
-# to hold at /.runcvm/submounts/<id> before mounting anything; and in its place in /.runcvm/fstab,
+# to hold at /.runcvm/vm/submounts/<id> before mounting anything; and in its place in /.runcvm/fstab,
 # where runcvm-vm-init mounts it again: with RUNCVM_FSTAB=disks (the default), as a comment
-# '#runcvm-held <id> <path>'; with RUNCVM_FSTAB=all, as a bind mount from /.runcvm/submounts/<id>,
+# '#runcvm-held <id> <path>'; with RUNCVM_FSTAB=all, as a bind mount from /.runcvm/vm/submounts/<id>,
 # which systemd and 'mount -a' can mount again. Paths are encoded with path_encode.
 write_manifests() {
   local i d id ref path
-
-  # The mount points that runcvm-vm-init needs in /.runcvm, which the VM sees read-only (see
-  # runcvm-runtime) and so cannot create.
-  for id in "${!DISK_SPEC[@]}"
-  do
-    mkdir -p "/.runcvm/disks/$id"
-  done
-  [ "${#HELD_CMOUNT[@]}" -eq 0 ] || mkdir -p /.runcvm/submounts
-  [ ! -f /.runcvm/rootdisk ] || mkdir -p /.runcvm/newroot /.runcvm/vmroot
 
   for i in "${!HELD_CMOUNT[@]}"
   do
@@ -1228,7 +1219,7 @@ write_manifests() {
     for id in "${!DISK_SPEC[@]}"
     do
       [ "${DISK_LAYOUT[$id]}" = "subdirs" ] || continue
-      echo "UUID=${DISK_UUID[$id]} /.runcvm/disks/$id ${DISK_FS[$id]} defaults,noatime 0 0"
+      echo "UUID=${DISK_UUID[$id]} /.runcvm/vm/disks/$id ${DISK_FS[$id]} defaults,noatime 0 0"
     done
 
     for i in "${MOUNT_ORDER[@]}"
@@ -1239,7 +1230,7 @@ write_manifests() {
           id="${DEST_DISK[$ref]}"
           path=$(path_encode "${DEST_GIVEN[$ref]}")
           if [ "${DISK_LAYOUT[$id]}" = "subdirs" ]; then
-            echo "/.runcvm/disks/$id/${DEST_DIR[$ref]} $path none bind 0 0"
+            echo "/.runcvm/vm/disks/$id/${DEST_DIR[$ref]} $path none bind 0 0"
           else
             echo "UUID=${DISK_UUID[$id]} $path ${DISK_FS[$id]} defaults,noatime 0 0"
           fi
@@ -1250,7 +1241,7 @@ write_manifests() {
         held)
           path=$(path_encode "${MOUNT_PATH[$i]}")
           if [ "${RUNCVM_FSTAB:-disks}" = "all" ]; then
-            echo "/.runcvm/submounts/$ref $path none bind 0 0"
+            echo "/.runcvm/vm/submounts/$ref $path none bind 0 0"
           else
             echo "#runcvm-held $ref $path"
           fi

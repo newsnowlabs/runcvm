@@ -184,7 +184,7 @@ populate_disks() {
     path_decode dst "$dst"
     dst="$root$dst"
 
-    mnt="/.runcvm/disks/$id"
+    mnt="/.runcvm/vm/disks/$id"
     if [ -z "${mounted[$id]}" ]; then
       mkdir -p "$mnt"
       BLKID_CONF="$RUNCVM_GUEST/etc/blkid.conf" BLKID_FILE=/dev/null mount -i --options-source=disable -t "$fs" -o noatime "UUID=$uuid" "$mnt" || \
@@ -251,7 +251,7 @@ populate_disks() {
   # Unmount the disks again, for the fstab to mount them as for any other boot.
   for id in "${!mounted[@]}"
   do
-    busybox umount "/.runcvm/disks/$id" || vm_init_error "unmounting new disk '/.runcvm/disks/$id' after populating it failed"
+    busybox umount "/.runcvm/vm/disks/$id" || vm_init_error "unmounting new disk '/.runcvm/vm/disks/$id' after populating it failed"
   done
 }
 
@@ -294,13 +294,14 @@ if [ -f /.runcvm/rootdisk ]; then
   done
 
   busybox modprobe ext4
-  mount -i --options-source=disable -t ext4 -o noatime "UUID=$ROOTDISK_UUID" /.runcvm/newroot
+  mkdir -p /.runcvm/vm/newroot /.runcvm/vm/vmroot
+  mount -i --options-source=disable -t ext4 -o noatime "UUID=$ROOTDISK_UUID" /.runcvm/vm/newroot
 
   # Carry /.runcvm, RunCVM's own tools in /.runcvm/guest, and /.runcvm/vm, onto the disk.
-  mkdir -p /.runcvm/newroot/.runcvm
-  mount -i --options-source=disable --bind /.runcvm /.runcvm/newroot/.runcvm
-  mount -i --options-source=disable --bind /.runcvm/guest /.runcvm/newroot/.runcvm/guest
-  mount -i --options-source=disable --bind /.runcvm/vm /.runcvm/newroot/.runcvm/vm
+  mkdir -p /.runcvm/vm/newroot/.runcvm
+  mount -i --options-source=disable --bind /.runcvm /.runcvm/vm/newroot/.runcvm
+  mount -i --options-source=disable --bind /.runcvm/guest /.runcvm/vm/newroot/.runcvm/guest
+  mount -i --options-source=disable --bind /.runcvm/vm /.runcvm/vm/newroot/.runcvm/vm
 
   # Bind each path over the same path on the disk, recursively, so that each carries the mounts
   # below it (so a path below another in the set is carried by that one), creating a mountpoint of
@@ -314,23 +315,23 @@ if [ -f /.runcvm/rootdisk ]; then
     done
 
     if [ -d "$path" ]; then
-      mkdir -p "/.runcvm/newroot$path"
+      mkdir -p "/.runcvm/vm/newroot$path"
     else
-      mkdir -p "/.runcvm/newroot${path%/*}"
-      [ -e "/.runcvm/newroot$path" ] || touch "/.runcvm/newroot$path"
+      mkdir -p "/.runcvm/vm/newroot${path%/*}"
+      [ -e "/.runcvm/vm/newroot$path" ] || touch "/.runcvm/vm/newroot$path"
     fi
 
-    mount -i --options-source=disable --rbind "$path" "/.runcvm/newroot$path"
+    mount -i --options-source=disable --rbind "$path" "/.runcvm/vm/newroot$path"
   done
 
   # Switch to the disk. Everything this script uses must already be on the disk: RunCVM's tools,
   # which find their libraries through /proc/self/exe, need /proc. Nothing needs the image's
-  # filesystem afterwards, so detach it. runcvm-ctr-qemu creates the mount points /.runcvm/newroot
-  # and /.runcvm/vmroot, which stay: the VM sees /.runcvm read-only.
-  cd /.runcvm/newroot
-  busybox pivot_root . .runcvm/vmroot
+  # filesystem afterwards, so detach it.
+  cd /.runcvm/vm/newroot
+  busybox pivot_root . .runcvm/vm/vmroot
   cd /
-  busybox umount -l /.runcvm/vmroot
+  busybox umount -l /.runcvm/vm/vmroot
+  rmdir /.runcvm/vm/vmroot /.runcvm/vm/newroot
 fi
 
 # Some kernels (e.g. Alpine's) build IPv6 as a module. Unless IPv6 is disabled on the kernel command
@@ -460,13 +461,14 @@ if [ -f /.runcvm/fstab ]; then
   # listed in /.runcvm/held-mounts, one line each, <id> <path>: Docker's volumes and bind mounts,
   # including files such as /etc/hosts, below a disk's or tmpfs mount's destination. Bind each
   # non-recursively (each mount below it is listed too) into a private tmpfs, at
-  # /.runcvm/submounts/<id>, from where it is mounted again at its path, in its place among the
+  # /.runcvm/vm/submounts/<id>, from where it is mounted again at its path, in its place among the
   # mounts in /.runcvm/fstab. Binding a Docker volume also mounts it in the VM, which otherwise sees
   # it only once accessed. Each is a container mount, so a held mount missing in the VM is an error.
   held_paths=()
   if [ -s /.runcvm/held-mounts ]; then
-    mount -i --options-source=disable -t tmpfs -o mode=0700 tmpfs /.runcvm/submounts
-    mount -i --make-rprivate /.runcvm/submounts
+    mkdir -p /.runcvm/vm/submounts
+    mount -i --options-source=disable -t tmpfs -o mode=0700 tmpfs /.runcvm/vm/submounts
+    mount -i --make-rprivate /.runcvm/vm/submounts
 
     while read -r id path
     do
@@ -474,7 +476,7 @@ if [ -f /.runcvm/fstab ]; then
       path_decode path "$path"
       [ -e "$path" ] || vm_init_error "'$path' cannot be mounted over the mount above it: it is missing in the VM" "$EXIT_CONFIG_ERROR"
 
-      held="/.runcvm/submounts/$id"
+      held="/.runcvm/vm/submounts/$id"
       if [ -d "$path" ]; then
         mkdir "$held"
       else
@@ -500,7 +502,7 @@ if [ -f /.runcvm/fstab ]; then
   # Mounts held mount $1 again at its path $2, creating a mountpoint of the same kind if the mount
   # above it lacks one.
   mount_held() {
-    local held="/.runcvm/submounts/$1" path="$2" parent
+    local held="/.runcvm/vm/submounts/$1" path="$2" parent
 
     if [ -d "$held" ]; then
       mkdir -p "$path"
@@ -517,13 +519,13 @@ if [ -f /.runcvm/fstab ]; then
 
   # Mount each entry in /.runcvm/fstab in turn, in the order written there, creating its mountpoint
   # if it lacks one; and each held mount again at its path, at its '#runcvm-held <id> <path>' comment
-  # (RUNCVM_FSTAB=disks) or its bind mount from /.runcvm/submounts/<id> (RUNCVM_FSTAB=all). Each
+  # (RUNCVM_FSTAB=disks) or its bind mount from /.runcvm/vm/submounts/<id> (RUNCVM_FSTAB=all). Each
   # field is decoded, as mount is given it directly. Resolve UUID= with RunCVM's own libblkid
   # configuration, which scans devices and keeps no cache, not with the image's /etc/blkid.conf and
   # /run/blkid cache. -i keeps mount from running any /sbin/mount.<type> helper from the image.
   #
   # Each entry left unmounted is named. A bind mount from a disk with layout 'subdirs' fails if the
-  # disk, once mounted at /.runcvm/disks/<n>, has no directory for its destination: a destination
+  # disk, once mounted at /.runcvm/vm/disks/<n>, has no directory for its destination: a destination
   # added to the disk's spec after the disk was created. That is reported only where the disk
   # itself is mounted, as an unmounted disk holds no directories to look for.
   unmounted=()
@@ -543,7 +545,7 @@ if [ -f /.runcvm/fstab ]; then
     path_decode dst "$dst"
     path_decode options "$options"
 
-    if [[ "$src" = /.runcvm/submounts/* ]]; then
+    if [[ "$src" = /.runcvm/vm/submounts/* ]]; then
       mount_held "${src##*/}" "$dst"
       continue
     fi
@@ -553,9 +555,9 @@ if [ -f /.runcvm/fstab ]; then
     BLKID_CONF="$RUNCVM_GUEST/etc/blkid.conf" BLKID_FILE=/dev/null \
       mount -i --options-source=disable -t "$type" -o "${options:+$options,}X-mount.mkdir" "$src" "$dst" && continue
 
-    # For a bind mount from /.runcvm/disks/<n>/<directory>: ${src%/*} is the disk's mountpoint,
+    # For a bind mount from /.runcvm/vm/disks/<n>/<directory>: ${src%/*} is the disk's mountpoint,
     # and ${src##*/} the directory.
-    if [[ "$src" = /.runcvm/disks/* ]] && findmnt -rn --mountpoint "${src%/*}" >/dev/null && ! [ -d "$src" ]; then
+    if [[ "$src" = /.runcvm/vm/disks/* ]] && findmnt -rn --mountpoint "${src%/*}" >/dev/null && ! [ -d "$src" ]; then
       vm_init_error "dst '$dst' cannot be mounted: its disk has no directory '${src##*/}', so was created without this destination; destinations cannot be added to an existing disk" "$EXIT_CONFIG_ERROR"
     fi
     unmounted+=("$dst")
@@ -567,8 +569,9 @@ if [ -f /.runcvm/fstab ]; then
 
   # With RUNCVM_FSTAB=all, keep the tmpfs that holds the mounts, from which /.runcvm/fstab's bind
   # mounts mount them again; otherwise detach it.
-  if [[ -d /.runcvm/submounts && "${RUNCVM_FSTAB:-disks}" != "all" ]]; then
-    busybox umount -l /.runcvm/submounts
+  if [[ -d /.runcvm/vm/submounts && "${RUNCVM_FSTAB:-disks}" != "all" ]]; then
+    busybox umount -l /.runcvm/vm/submounts
+    rmdir /.runcvm/vm/submounts
   fi
 
   # Mount our fstab over the image's /etc/fstab, where the image has one. An image without one
@@ -639,6 +642,10 @@ read -r CONSOLE_DEVICE </.runcvm/console
 # which in-turn prevents loading certain units (like systemd-modules-load.service), that
 # specify 'ConditionVirtualization=!container'
 [ -f "/.dockerenv" ] && busybox mv /.dockerenv /.dockerenv.runcvm
+
+# For runcvm-ctr-exec's error message, where dropbear does not become ready: the VM has booted as
+# far as starting dropbear.
+: >/.runcvm/vm/state/dropbear-starting
 
 if [ "$RUNCVM_INIT" = "1" ]; then
   # If launched with '--init' (or --env=RUNCVM_INIT=1) then run our own init in place of Docker's/Podman's.

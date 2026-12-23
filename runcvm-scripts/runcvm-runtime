@@ -692,10 +692,15 @@ if [ "$COMMAND" = "create" ]; then
   # or reaches a device through a device node, that the VM's workload creates in its root
   # filesystem. The VM's own kernel, not this mount's options, decides what the workload's setuid
   # files and device nodes do in the VM.
-  jq_set "$CFG" --arg root "$ROOT" --arg vm "$RUNCVM_VM_MOUNTPOINT" '.mounts |= [{"destination":$vm,"type":"bind","source":$root,"options":["rbind","private","rw","nosuid","nodev"]}] + .'
+  #
+  # The VM sees /.runcvm read-only, except /.runcvm/vm: directly after the rbind, the same statement
+  # mounts $ROOT/.runcvm at $vm/.runcvm, with ro, recursively (carrying /.runcvm/guest and
+  # /.runcvm/vm). virtiofsd serves the VM from $vm, so this mount, not the VM's kernel, refuses the
+  # VM's writes: nothing in the VM can remount it.
+  jq_set "$CFG" --arg root "$ROOT" --arg vm "$RUNCVM_VM_MOUNTPOINT" '.mounts |= [{"destination":$vm,"type":"bind","source":$root,"options":["rbind","private","rw","nosuid","nodev"]}, {"destination":($vm + "/.runcvm"),"type":"bind","source":($root + "/.runcvm"),"options":["rbind","private","ro","nosuid","nodev","noexec"]}] + .'
 
   # Mount a tmpfs at /.runcvm/vm in the container, for the files that the VM writes (see the
-  # read-only mount of /.runcvm below). The statements below put it after /.runcvm and before the
+  # read-only mount of /.runcvm above). The statements below put it after /.runcvm and before the
   # rbind of / at $vm in the mounts[] array, so that it is mounted inside /.runcvm, and at $vm.
   jq_set "$CFG" '.mounts |= [{"destination":"/.runcvm/vm","type":"tmpfs","source":"runcvm-vm","options":["nosuid","noexec","nodev","size=1M","mode=700"]}] + .'
 
@@ -708,12 +713,6 @@ if [ "$COMMAND" = "create" ]; then
   # Mount a tmpfs at /.runcvm in container
   # Define this at top of mounts[] so it is recursively mounted
   jq_set "$CFG" '.mounts |= [{"destination":"/.runcvm","type":"tmpfs","source":"runcvm","options":["nosuid","noexec","nodev","size=1M","mode=700"]}] + .'
-
-  # The VM sees /.runcvm read-only, except /.runcvm/vm: mount $ROOT/.runcvm at $vm/.runcvm, with
-  # ro, recursively (carrying /.runcvm/guest and /.runcvm/vm), directly after the rbind of / at $vm.
-  # virtiofsd serves the VM from $vm, so this mount, not the VM's kernel, refuses the VM's writes:
-  # nothing in the VM can remount it.
-  jq_set "$CFG" --arg root "$ROOT" --arg vm "$RUNCVM_VM_MOUNTPOINT" '.mounts |= [.[] | ., (select(.destination == $vm and .type == "bind") | {"destination": ($vm + "/.runcvm"), "type": "bind", "source": ($root + "/.runcvm"), "options": ["rbind","private","ro","nosuid","nodev","noexec"]})]'
 
   # Mount a tmpfs at /run in container
   # Define this at bottom of mounts[] so it is not recursively mounted to /vm

@@ -44,8 +44,8 @@ mounts = {}
 for line in ex("cat", "/proc/self/mountinfo").stdout.splitlines():
     f = line.split()
     mounts[f[4]] = (f[2], f[3], f[f.index("-") + 1])
-disk = mounts.get("/.runcvm/disks/0", (None, None, None))
-t.check("disk mounted at /.runcvm/disks/0 as ext4", "ext4", disk[2])
+disk = mounts.get("/.runcvm/vm/disks/0", (None, None, None))
+t.check("disk mounted at /.runcvm/vm/disks/0 as ext4", "ext4", disk[2])
 t.check("/var/lib/docker is the disk's directory var-lib-docker", (disk[0], "/var-lib-docker", "ext4"),
         mounts.get("/var/lib/docker"))
 t.check("/var/lib/containerd is the disk's directory var-lib-containerd", (disk[0], "/var-lib-containerd", "ext4"),
@@ -65,8 +65,8 @@ t.check("alpine image loaded into the VM's Docker", True, "Loaded image" in load
 t.check("container runs in the VM's Docker", "inner-ok",
         ex("docker", "run", "--rm", "alpine", "echo", "inner-ok").stdout.strip())
 t.check("Docker's data is on the disk", True,
-        ex("sh", "-c", "[ -n \"$(ls -A /.runcvm/disks/0/var-lib-docker)\" ]").returncode == 0,
-        lambda: ex("sh", "-c", "ls -la /.runcvm/disks/0 /.runcvm/disks/0/var-lib-docker 2>&1; "
-                               "df -h /.runcvm/disks/0 /var/lib/docker").stdout)
+        ex("sh", "-c", "[ -n \"$(ls -A /.runcvm/vm/disks/0/var-lib-docker)\" ]").returncode == 0,
+        lambda: ex("sh", "-c", "ls -la /.runcvm/vm/disks/0 /.runcvm/vm/disks/0/var-lib-docker 2>&1; "
+                               "df -h /.runcvm/vm/disks/0 /var/lib/docker").stdout)
 
 t.finish()
