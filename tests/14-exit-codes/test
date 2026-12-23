@@ -6,7 +6,8 @@ the entrypoint's own exit status is passed through, as for a container,
 with and without --init: without --init, as the exit status of the VM's
 PID 1; with --init, as runcvm-exit-watcher records it. A workload may
 set the Container/VM's exit status itself by writing it to
-/.runcvm/exitcode (reduced modulo 256) or by calling qemu-exit (0-127),
+/.runcvm/exitcode (a whole number, reduced modulo 256; other content,
+which RunCVM never evaluates, gives exit status 242) or by calling qemu-exit (0-127),
 and both need root, since /.runcvm is root-only. Each case runs with and
 without --init.
 
@@ -49,6 +50,10 @@ CASES = [
     ("exitcode-file-5", [], "echo 5 >/.runcvm/exitcode; exit 3", (5, 5)),
     ("exitcode-file-300", [], "echo 300 >/.runcvm/exitcode", (44, 44)),
     ("exitcode-file-minus-1", [], "echo -1 >/.runcvm/exitcode", (255, 255)),
+    ("exitcode-file-08", [], "echo 08 >/.runcvm/exitcode; exit 3", (8, 8)),
+    ("exitcode-file-not-number", [], "echo five >/.runcvm/exitcode; exit 3", (242, 242)),
+    # The content holds a command, which would print CMD_RAN if runcvm-ctr-exit evaluated it.
+    ("exitcode-file-command", [], "echo 'a[$(printf %s-%s CMD RAN >&2)]' >/.runcvm/exitcode; exit 3", (242, 242)),
     ("qemu-exit-7", [], QEMU_EXIT + " 7", (7, 7)),
     ("qemu-exit-127", [], QEMU_EXIT + " 127", (127, 127)),
     ("qemu-exit-0", [], QEMU_EXIT + " 0; exit 3", (0, 0)),
@@ -63,6 +68,10 @@ CASES = [
 # The message runcvm-vm-init gives where the VM has no NIC for one of the container's interfaces, as
 # with module_blacklist=virtio_net
 VM_INIT_FAILED = "RunCVM: Error: no network interface in the VM has MAC address"
+
+# The message runcvm-ctr-exit gives where /.runcvm/exitcode does not hold a whole number
+EXITCODE_INVALID = "RunCVM: Error: /.runcvm/exitcode does not hold a whole number"
+CMD_RAN = "CMD-RAN"
 
 # The message runcvm-ctr-exit gives where the VM's kernel panicked other than at PID 1's exit, as
 # with a crash the workload triggers by sysrq
@@ -90,6 +99,12 @@ for (init, (name, opts, command, expected)), r in zip(RUNS, results):
     if name == "vm-init-failure":
         t.check("%s, %s: output reports the failure" % (name, "--init" if init else "no --init"),
                 True, VM_INIT_FAILED in r.stdout, context=r.stdout)
+    if name in ("exitcode-file-not-number", "exitcode-file-command"):
+        t.check("%s, %s: output reports the content" % (name, "--init" if init else "no --init"),
+                True, EXITCODE_INVALID in r.stdout, context=r.stdout)
+    if name == "exitcode-file-command":
+        t.check("%s, %s: the command did not run" % (name, "--init" if init else "no --init"),
+                False, CMD_RAN in r.stdout, context=r.stdout)
     if name == "kernel-panic":
         t.check("%s, %s: output reports the panic" % (name, "--init" if init else "no --init"),
                 True, KERNEL_PANICKED in r.stdout, context=r.stdout)
