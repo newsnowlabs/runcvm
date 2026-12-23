@@ -695,8 +695,8 @@ if [ "$COMMAND" = "create" ]; then
   jq_set "$CFG" --arg root "$ROOT" --arg vm "$RUNCVM_VM_MOUNTPOINT" '.mounts |= [{"destination":$vm,"type":"bind","source":$root,"options":["rbind","private","rw","nosuid","nodev"]}] + .'
 
   # Mount a tmpfs at /.runcvm/vm in the container, for the files that the VM writes (see the
-  # read-only mount of /.runcvm below). Define this ahead of the rbind of / at $vm, after (but
-  # before in the mounts[] array) /.runcvm, so that it is mounted inside it, and recursively at $vm.
+  # read-only mount of /.runcvm below). The statements below put it after /.runcvm and before the
+  # rbind of / at $vm in the mounts[] array, so that it is mounted inside /.runcvm, and at $vm.
   jq_set "$CFG" '.mounts |= [{"destination":"/.runcvm/vm","type":"tmpfs","source":"runcvm-vm","options":["nosuid","noexec","nodev","size=1M","mode=700"]}] + .'
 
   # Mount /opt/runcvm from host to container
