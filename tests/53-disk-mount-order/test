@@ -69,8 +69,8 @@
 - A whole-root disk with a new xfs disk: the xfs disk is populated from the
   image.
 - RUNCVM_FSTAB: with 'disks', /.runcvm/fstab marks a held volume with a
-  '#runcvm-held' comment, /.runcvm/submounts is gone, and an image without
-  /etc/fstab is left without one; with 'all', it lists the volume as a bind
+  '#runcvm-held' comment, the tmpfs at /.runcvm/submounts is not mounted,
+  and an image without /etc/fstab is left without one; with 'all', it lists the volume as a bind
   mount from /.runcvm/submounts, mounted over /etc/fstab (created if the image
   lacks one), and 'mount -a' mounts an unmounted held volume again, writes to
   it reaching the volume. Under systemd (almalinux/9-init, with and without
@@ -667,7 +667,7 @@ subprocess.run(["docker", "build", "-q", *t.labels(), "-t", no_fstab_image, "-"]
 t.cleanup_image(no_fstab_image)
 
 FSTAB_PROBE = ('grep -E "^(#runcvm-held|/.runcvm/submounts)" /.runcvm/fstab | sed "s/^/fstab=/"; '
-               '[ -d /.runcvm/submounts ] && echo submounts=yes || echo submounts=no; '
+               'grep -q " /.runcvm/submounts tmpfs " /proc/mounts && echo submounts=yes || echo submounts=no; '
                'if [ -e /etc/fstab ]; then cmp -s /etc/fstab /.runcvm/fstab && echo etc=ours || echo etc=other; '
                'else echo etc=none; fi; '
                'umount /data/v && [ ! -e /data/v/.vol ] && echo unmounted=yes; mount -a >/dev/null 2>&1; '
@@ -693,12 +693,12 @@ for (mode, image), (r, written) in zip(FSTAB, t.parallel(run_fstab, FSTAB)):
     v = values(r)
     if mode == "disks":
         ok = t.check("%s: fstab marks the held volume" % name, "#runcvm-held 0 /data/v", v.get("fstab"))
-        ok &= t.check("%s: /.runcvm/submounts is gone" % name, "no", v.get("submounts"))
+        ok &= t.check("%s: /.runcvm/submounts is not mounted" % name, "no", v.get("submounts"))
         ok &= t.check("%s: /etc/fstab" % name, "ours" if has_fstab else "none", v.get("etc"))
     else:
         ok = t.check("%s: fstab lists the held volume" % name, "/.runcvm/submounts/0 /data/v none bind 0 0",
                      v.get("fstab"))
-        ok &= t.check("%s: /.runcvm/submounts is kept" % name, "yes", v.get("submounts"))
+        ok &= t.check("%s: /.runcvm/submounts stays mounted" % name, "yes", v.get("submounts"))
         ok &= t.check("%s: /etc/fstab is ours" % name, "ours", v.get("etc"))
         ok &= t.check("%s: held volume unmounted" % name, "yes", v.get("unmounted"))
         ok &= t.check("%s: 'mount -a' mounts it again" % name, "yes", v.get("remounted"))
