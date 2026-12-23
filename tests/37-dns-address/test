@@ -13,7 +13,8 @@
   for the container: on a user-defined network and on the default network,
   with and without --init, 'docker diff' does not list /etc/resolv.conf,
   and after 'docker restart' the VM's DNS server is as before and the VM
-  still resolves another container's name on a user-defined network.
+  still resolves another container's name on a user-defined network. A
+  non-root user can read the VM's /etc/resolv.conf, and root can write it.
 - On a user-defined network, without and with --dns, RunCVM installs the
   source NAT rules for Docker's DNS in the container's network namespace
   where a standard container's resolv.conf names Docker's embedded server
@@ -151,6 +152,10 @@ def case_resolv_conf(args):
         ]
         if user_defined:
             checks.append(("%s, %s: the VM resolves another container's name" % (label, when), True, *resolves_peer(name)))
+    r = t.docker("exec", "--user", "1000", name, "cat", "/etc/resolv.conf")
+    checks.append(("%s: a non-root user reads /etc/resolv.conf" % label, 0, r.returncode, r.stdout))
+    r = t.docker("exec", name, "sh", "-c", "echo '# x' >>/etc/resolv.conf")
+    checks.append(("%s: root can write /etc/resolv.conf" % label, 0, r.returncode, r.stdout))
     return checks
 
 

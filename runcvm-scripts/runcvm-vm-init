@@ -437,9 +437,11 @@ do
 done </.runcvm/network/routes6
 
 # Mount the VM's resolv.conf, where runcvm-ctr-entrypoint wrote one, over the container's
-# /etc/resolv.conf. Without one, the VM uses the container's file as it is.
+# /etc/resolv.conf, from a copy in /.runcvm/vm, so that /etc/resolv.conf is writable. Without one,
+# the VM uses the container's file as it is.
 if [ -f /.runcvm/resolv.conf ]; then
-  mount -i --options-source=disable --bind /.runcvm/resolv.conf /etc/resolv.conf || \
+  busybox cp -p /.runcvm/resolv.conf /.runcvm/vm/resolv.conf && \
+    mount -i --options-source=disable --bind /.runcvm/vm/resolv.conf /etc/resolv.conf || \
     vm_init_error "/.runcvm/resolv.conf cannot be mounted over /etc/resolv.conf"
 fi
 
