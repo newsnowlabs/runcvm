@@ -43,15 +43,18 @@ read_kernel_panic() {
   [ -n "$PANIC" ]
 }
 
-# The exit status, in order of preference: the one in /.runcvm/exitcode, which the workload saves,
-# or RunCVM after an error of its own; PID 1's, from the kernel log; EXIT_VM_FAILURE, with an
-# error, after any other kernel panic; or the one the workload gave qemu-exit, which on x86 ends
-# QEMU with status 1+2*<status> ($1).
-if [ -f /.runcvm/exitcode ]; then
-  read -r CODE </.runcvm/exitcode || true
-
-  # A whole number, in base 10, reduced modulo 256. Other content gives EXIT_VM_FAILURE, and never
-  # reaches arithmetic: the VM writes this file.
+# The exit status, in order of preference: the one RunCVM saves in /.runcvm/state/exitcode after an
+# error of its own in the container; the one in /.runcvm/vm/exitcode, which the workload saves
+# (through /.runcvm/exitcode), or RunCVM after an error of its own in the VM; PID 1's, from the
+# kernel log; EXIT_VM_FAILURE, with an error, after any other kernel panic; or the one the workload
+# gave qemu-exit, which on x86 ends QEMU with status 1+2*<status> ($1).
+if [ -f /.runcvm/state/exitcode ]; then
+  read -r CODE </.runcvm/state/exitcode
+elif [ -e /.runcvm/vm/exitcode ] || [ -L /.runcvm/vm/exitcode ]; then
+  # A regular file, which holds a whole number, in base 10, reduced modulo 256. Anything else gives
+  # EXIT_VM_FAILURE, and its content never reaches arithmetic: the VM writes this file.
+  CODE=
+  [ -f /.runcvm/vm/exitcode ] && ! [ -L /.runcvm/vm/exitcode ] && read -r -n 32 CODE </.runcvm/vm/exitcode
   if [[ "$CODE" =~ ^([-+]?)([0-9]+)$ ]]; then
     CODE=$(( ${BASH_REMATCH[1]}10#${BASH_REMATCH[2]} & 255 ))
   else

@@ -1719,7 +1719,9 @@ In more detail, the RunCVM runtime `create` process:
    - Extract and delete all requested tmpfs mounts (these will be independently mounted by the VM).
    - Add a bind mount from `/` to `/vm` that will recursively mount the following preceding mounts:
       - A read-only bind mount from `/opt/runcvm` on the host to `/.runcvm/guest` in the container, inside the tmpfs below.
+      - A tmpfs mounted at `/.runcvm/vm`, inside the tmpfs below, for the files that the VM writes.
       - A tmpfs mounted at `/.runcvm`
+   - Add a read-only bind mount from `/.runcvm` to `/vm/.runcvm`, over the copy that the bind mount above makes. The VM sees `/.runcvm` read-only, except `/.runcvm/vm`. The container's mount refuses the VM's writes, so a remount in the VM has no effect. `/.runcvm/exitcode` is a symbolic link to `vm/exitcode`, so a workload can write its exit status there.
    - Add a tmpfs at `/run` in the container only.
    - Map all requested bind mounts from their original mountpoint `<mnt>` to `/vm/<mnt>` (except where `<mnt>` is at or below `/disks`).
    - Determine a suitable VM launch kernel by looking for one inside the container's image, choosing a stock RunCVM kernel matching the image, or according to an env var argument.
@@ -1740,6 +1742,7 @@ In more detail, the RunCVM runtime `create` process:
 The `runcvm-ctr-entrypoint`:
 - Is always launched as PID1 within the standard Docker container.
 - Saves the container's originally-intended entrypoint and command line, the workload's environment variables (the container's, without RunCVM's own `RUNCVM_*` settings), RunCVM's own environment and network configuration (IPv4, and IPv6 if a global IPv6 address is present) to files inside `/.runcvm`.
+- Creates the keys for `docker exec`: `dropbear`'s host key, and the key that `dbclient` uses. The private half of the `dbclient` key stays in the container's `/run`, which the VM cannot see.
 - Creates a bridge (acting as a hub) for each container network interface, to join that interface to a VM tap network interface.
 - Launches `virtiofsd` to serve the container's root filesystem.
 - Configures `/etc/resolv.conf` in the container.

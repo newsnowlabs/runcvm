@@ -16,7 +16,7 @@ vm_init_warn() {
 
 # Reports error $1 on the console device, which the container's output is connected to, and powers
 # the VM off. The Container/VM exits with status $2 (by default EXIT_VM_FAILURE), which
-# runcvm-ctr-exit reads from /.runcvm/exitcode.
+# runcvm-ctr-exit reads from /.runcvm/vm/exitcode.
 vm_init_error() {
   local console
 
@@ -25,7 +25,7 @@ vm_init_error() {
 
   read -r console </.runcvm/console
   echo "RunCVM: Error: $1" >"/dev/$console"
-  echo "${2:-$EXIT_VM_FAILURE}" >/.runcvm/exitcode
+  echo "${2:-$EXIT_VM_FAILURE}" >/.runcvm/vm/exitcode
   poweroff -f
   exit 1
 }
@@ -173,7 +173,7 @@ fi
 # removed in the reverse order, every file mask before the scratch tmpfs is detached.
 populate_disks() {
   local root="${1%/}" id uuid fs dir dst mnt mid mdir mpath i mode uid gid file
-  local scratch=/.runcvm/populate-scratch
+  local scratch=/.runcvm/vm/populate-scratch
   local -a masks=() file_masks=()
   local -A mounted=()
 
@@ -294,13 +294,13 @@ if [ -f /.runcvm/rootdisk ]; then
   done
 
   busybox modprobe ext4
-  mkdir -p /.runcvm/newroot /.runcvm/vmroot
   mount -i --options-source=disable -t ext4 -o noatime "UUID=$ROOTDISK_UUID" /.runcvm/newroot
 
-  # Carry /.runcvm, and RunCVM's own tools in /.runcvm/guest, onto the disk.
+  # Carry /.runcvm, RunCVM's own tools in /.runcvm/guest, and /.runcvm/vm, onto the disk.
   mkdir -p /.runcvm/newroot/.runcvm
   mount -i --options-source=disable --bind /.runcvm /.runcvm/newroot/.runcvm
   mount -i --options-source=disable --bind /.runcvm/guest /.runcvm/newroot/.runcvm/guest
+  mount -i --options-source=disable --bind /.runcvm/vm /.runcvm/newroot/.runcvm/vm
 
   # Bind each path over the same path on the disk, recursively, so that each carries the mounts
   # below it (so a path below another in the set is carried by that one), creating a mountpoint of
@@ -325,12 +325,12 @@ if [ -f /.runcvm/rootdisk ]; then
 
   # Switch to the disk. Everything this script uses must already be on the disk: RunCVM's tools,
   # which find their libraries through /proc/self/exe, need /proc. Nothing needs the image's
-  # filesystem afterwards, so detach it.
+  # filesystem afterwards, so detach it. runcvm-ctr-qemu creates the mount points /.runcvm/newroot
+  # and /.runcvm/vmroot, which stay: the VM sees /.runcvm read-only.
   cd /.runcvm/newroot
   busybox pivot_root . .runcvm/vmroot
   cd /
   busybox umount -l /.runcvm/vmroot
-  rmdir /.runcvm/vmroot /.runcvm/newroot
 fi
 
 # Some kernels (e.g. Alpine's) build IPv6 as a module. Unless IPv6 is disabled on the kernel command
@@ -465,7 +465,6 @@ if [ -f /.runcvm/fstab ]; then
   # it only once accessed. Each is a container mount, so a held mount missing in the VM is an error.
   held_paths=()
   if [ -s /.runcvm/held-mounts ]; then
-    mkdir -p /.runcvm/submounts
     mount -i --options-source=disable -t tmpfs -o mode=0700 tmpfs /.runcvm/submounts
     mount -i --make-rprivate /.runcvm/submounts
 
@@ -570,7 +569,6 @@ if [ -f /.runcvm/fstab ]; then
   # mounts mount them again; otherwise detach it.
   if [[ -d /.runcvm/submounts && "${RUNCVM_FSTAB:-disks}" != "all" ]]; then
     busybox umount -l /.runcvm/submounts
-    rmdir /.runcvm/submounts
   fi
 
   # Mount our fstab over the image's /etc/fstab, where the image has one. An image without one
@@ -585,7 +583,9 @@ if [ -f /.runcvm/fstab ]; then
     fi
   fi
   if [ -e /etc/fstab ]; then
-    mount -i --options-source=disable --bind /.runcvm/fstab /etc/fstab || vm_init_error "/.runcvm/fstab cannot be mounted over /etc/fstab"
+    # From a copy in /.runcvm/vm, so that /etc/fstab stays writable.
+    busybox cp /.runcvm/fstab /.runcvm/vm/fstab && \
+      mount -i --options-source=disable --bind /.runcvm/vm/fstab /etc/fstab || vm_init_error "/.runcvm/fstab cannot be mounted over /etc/fstab"
   fi
 fi
 
@@ -629,19 +629,8 @@ case "${RUNCVM_SHUTDOWN:-auto}" in
     shutdown_mode="$RUNCVM_SHUTDOWN"
     ;;
 esac
-echo "$shutdown_mode" >/.runcvm/state/shutdown
-
-# Make directory for dropbear host keys and public/private keypair. Dropbear refuses an
-# authorized_keys file in a directory that others can write to, and the mode mkdir gives depends on
-# the umask, which some kernels' initramfses leave at 0.
-mkdir -p /.runcvm/dropbear && chmod 700 /.runcvm/dropbear
-
-# Create dropbear RSA public/private key pair
-KEY_PUBLIC=$(dropbearkey -t rsa -s 2048 -f /.runcvm/dropbear/key 2>/dev/null | grep ^ssh | cut -d' ' -f2)
-
-# The only key dropbear accepts: its patched build reads /.runcvm/dropbear/authorized_keys, not the
-# image's ~/.ssh/authorized_keys
-echo "no-X11-forwarding ssh-rsa $KEY_PUBLIC" >/.runcvm/dropbear/authorized_keys && chmod 400 /.runcvm/dropbear/authorized_keys
+mkdir -p /.runcvm/vm/state
+echo "$shutdown_mode" >/.runcvm/vm/state/shutdown
 
 # Load choice of console device
 read -r CONSOLE_DEVICE </.runcvm/console
@@ -658,20 +647,20 @@ if [ "$RUNCVM_INIT" = "1" ]; then
   # 'respawn' actions, subscribes to the kernel's process exits before the workload starts, and
   # saves the workload's exit status (see runcvm-vm-start), which busybox init, its parent,
   # discards.
-  busybox rm -f /.runcvm/state/workload.pid /.runcvm/state/exit-watcher.ready /.runcvm/state/exit-watcher.done
+  busybox rm -f /.runcvm/vm/state/workload.pid /.runcvm/vm/state/exit-watcher.ready /.runcvm/vm/state/exit-watcher.done
 
   cat >/etc/inittab <<_EOE_
-null::sysinit:$RUNCVM_GUEST/sbin/runcvm-exit-watcher /.runcvm/state/workload.pid /.runcvm/exitcode /.runcvm/state/exit-watcher.ready /.runcvm/state/exit-watcher.done
+null::sysinit:$RUNCVM_GUEST/sbin/runcvm-exit-watcher /.runcvm/vm/state/workload.pid /.runcvm/vm/exitcode /.runcvm/vm/state/exit-watcher.ready /.runcvm/vm/state/exit-watcher.done
 $CONSOLE_DEVICE::respawn:-$RUNCVM_GUEST/scripts/runcvm-vm-start-wrapper
 null::respawn:$RUNCVM_GUEST/scripts/runcvm-vm-qemu-ga
-null::respawn:$RUNCVM_GUEST/usr/sbin/dropbear -REF -j -k -p $SSHD_PORT -P /.runcvm/dropbear/dropbear.pid
+null::respawn:$RUNCVM_GUEST/usr/sbin/dropbear -EF -j -k -p $SSHD_PORT -r /.runcvm/dropbear/dropbear_ed25519_host_key -P /.runcvm/vm/dropbear.pid
 null::ctrlaltdel:$RUNCVM_GUEST/bin/poweroff
 null::restart:$RUNCVM_GUEST/bin/poweroff
 null::shutdown:$RUNCVM_GUEST/scripts/runcvm-vm-shutdown
 _EOE_
 
   # Allow runcvm-vm-start to run once (and only once)
-  rm -f /.runcvm/once
+  rm -f /.runcvm/vm/once
 
   # Clear the environment, and run our own init, disconnecting stdout and stderr from terminal
   exec -c $RUNCVM_GUEST/bin/init &>/dev/null
@@ -701,7 +690,7 @@ else
   # logins; -j and -k disable port forwarding. It runs commands with RunCVM's bash, and its
   # sessions inherit its environment, so it starts with an empty one: variables from the image,
   # such as BASH_ENV, would otherwise reach that bash.
-  start_daemon busybox env -i $RUNCVM_GUEST/usr/sbin/dropbear -REF -j -k -p $SSHD_PORT -P /.runcvm/dropbear/dropbear.pid
+  start_daemon busybox env -i $RUNCVM_GUEST/usr/sbin/dropbear -EF -j -k -p $SSHD_PORT -r /.runcvm/dropbear/dropbear_ed25519_host_key -P /.runcvm/vm/dropbear.pid
 
   # Run init from the image
   # Pipe input/output from/to console device

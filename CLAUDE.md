@@ -21,7 +21,10 @@ the runtime or the scripts.
   (`runcvm-ctr-defaults`) hold one name per line, sorted, so that changes merge cleanly; keep
   them that way.
 - `/.runcvm` is a root-only tmpfs (`mode=700`) inside each container; its contents are
-  RunCVM's private state, not part of the workload's filesystem.
+  RunCVM's private state, not part of the workload's filesystem. The VM sees it read-only,
+  except `/.runcvm/vm`, where the VM writes. The container's scripts must treat every file in
+  `/.runcvm/vm` as untrusted: never source it, check a value before any arithmetic, and read
+  only regular files.
 - Where a script runs under `pipefail` (`runcvm-ctr-qemu`, and `tests/env/Dockerfile`'s `RUN`
   steps), a pipeline whose status matters must end in a command that reads all its input: not
   `grep -q`, `-m` or `-l`, `head`, `sed`'s `q`, `awk`'s `exit` or a single `read`, which can
