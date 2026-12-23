@@ -70,13 +70,13 @@ fi
 
 # Wait, for up to 30 seconds, until the VM's dropbear listens. Dropbear writes its pid file only
 # after it opens its listening socket, so a non-empty pid file means dbclient can connect. It also
-# means the rest of what dbclient needs exists: runcvm-vm-init creates the key before it starts
-# dropbear, and runcvm-ctr-entrypoint writes the network configuration before it starts QEMU.
+# means the rest of what dbclient needs exists: runcvm-ctr-entrypoint creates the keys and writes
+# the network configuration before it starts QEMU.
 # /.runcvm is a tmpfs that the runtime creates for each start of the container, so no file here is
 # left from an earlier start; and the VM does not reboot (QEMU runs with -no-reboot). The wait does
 # not retry dbclient, so dbclient replaces this process.
 retries=60 # 0.5 seconds each
-until [ -s /.runcvm/dropbear/dropbear.pid ]
+until [ -s /.runcvm/vm/dropbear.pid ]
 do
   if [ $retries -gt 0 ]; then
     retries=$((retries-1))
@@ -84,8 +84,8 @@ do
     continue
   fi
 
-  # The key shows whether the VM booted as far as runcvm-vm-init's start of dropbear.
-  if [ -s /.runcvm/dropbear/key ]; then
+  # runcvm-vm-init creates this file just before it starts dropbear.
+  if [ -f /.runcvm/vm/dropbear-starting ]; then
     echo "Error: RunCVM VM's dropbear not ready after 30 seconds" >&2
   else
     echo "Error: RunCVM VM not started after 30 seconds" >&2
@@ -99,4 +99,4 @@ if ! load_network; then
   exit 1
 fi
 
-exec $RUNCVM_GUEST/usr/bin/dbclient "${opts[@]}" -p $SSHD_PORT -y -y -i /.runcvm/dropbear/key root@$DOCKER_IF_IP "$command '$uidgid' '$(encode "$cwd")' '$args_enc' '$env_enc'"
+exec $RUNCVM_GUEST/usr/bin/dbclient "${opts[@]}" -p $SSHD_PORT -y -y -i /run/.dropbear-key root@$DOCKER_IF_IP "$command '$uidgid' '$(encode "$cwd")' '$args_enc' '$env_enc'"

@@ -49,7 +49,7 @@ the manifests); and that the checks and planning left /disks unchanged.
   followed by 'n', and UTF-8 characters are written with spaces and '\\'
   escaped, and decode to the paths;
   RUNCVM_FSTAB=all writes held mounts as bind mounts from
-  /.runcvm/submounts/<id>.
+  /.runcvm/vm/submounts/<id>.
 - The planner on random plans: held mounts are exactly the container mounts
   strictly below a disk or tmpfs mount, other than those at a disk's
   destination; mounts are ordered by depth, stably; exclusions are the
@@ -415,7 +415,7 @@ valid("odd-paths", "/disks/a,/srv,ext4,16M",
           ["fstab tmpfs %s tmpfs defaults 0 0" % enc("/srv/tm p")] +
           ["excl /srv %s dir" % enc(p) for p in ODD])
 valid("fstab-all", "/disks/a,/data,ext4,16M", setup="volume v /data/v", env=[("RUNCVM_FSTAB", "all")],
-      has=["fstab /.runcvm/submounts/0 /data/v none bind 0 0", "held-mounts 0 /data/v"],
+      has=["fstab /.runcvm/vm/submounts/0 /data/v none bind 0 0", "held-mounts 0 /data/v"],
       lacks=["fstab #runcvm-held 0 /data/v"])
 valid("fstab-disks", "/disks/a,/data,ext4,16M", setup="volume v /data/v",
       has=["fstab #runcvm-held 0 /data/v", "held-mounts 0 /data/v"])

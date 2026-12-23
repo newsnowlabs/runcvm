@@ -19,7 +19,7 @@
 BUSYBOX=$RUNCVM_GUEST/bin/busybox
 
 # The mountpoints of /.runcvm/fstab's entries, in the order they are mounted (dsts), held mounts
-# included, whether as '#runcvm-held <id> <path>' or as binds from /.runcvm/submounts/<id>; and of
+# included, whether as '#runcvm-held <id> <path>' or as binds from /.runcvm/vm/submounts/<id>; and of
 # the disks' own mounts among them, each mounting a disk by its UUID (disks), with the root
 # filesystem if it is a whole-root disk. Each path is written with fstab's octal escapes (see
 # path_encode in runcvm-ctr-qemu), which printf's %b decodes.
@@ -86,7 +86,7 @@ sync_disks
 
 # Unmount the entries of /.runcvm/fstab in the reverse of the order they are mounted, so that a
 # mount below a path is unmounted before the mount at that path. A filesystem that can't be
-# unmounted is remounted read-only: a disk with layout 'subdirs' is mounted at /.runcvm/disks/<n>,
+# unmounted is remounted read-only: a disk with layout 'subdirs' is mounted at /.runcvm/vm/disks/<n>,
 # its own entry, where remounting it read-only applies to the whole filesystem, whatever is still
 # mounted from it.
 for ((i = ${#dsts[@]} - 1; i >= 0; i--))

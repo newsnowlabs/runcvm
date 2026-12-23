@@ -20,12 +20,19 @@ poweroff_all() {
 }
 
 # Tell the VM the container is being stopped, rather than its entrypoint having exited (see
-# runcvm-vm-shutdown); /.runcvm is shared with the VM.
+# runcvm-vm-shutdown); the VM can read /.runcvm.
 $RUNCVM_GUEST/bin/busybox touch /.runcvm/state/stopping
 
-# The method runcvm-vm-init recorded at boot, as RUNCVM_SHUTDOWN requests, or 'all' before then.
-mode=all
-[ -f /.runcvm/state/shutdown ] && read -r mode </.runcvm/state/shutdown
+# The method that RUNCVM_SHUTDOWN requests, which runcvm-runtime checks. For 'auto', the method that
+# runcvm-vm-init chose at boot for the guest's init, or 'all' before then: the VM writes that file,
+# so it is read only if it is a regular file, and only 'busybox', 'systemd' or 'all' is accepted.
+mode=${RUNCVM_SHUTDOWN:-auto}
+if [ "$mode" = "auto" ]; then
+  mode=all
+  f=/.runcvm/vm/shutdown
+  [ -f "$f" ] && ! [ -L "$f" ] && read -r -n 16 mode <"$f"
+  [[ "$mode" =~ ^(busybox|systemd|all)$ ]] || mode=all
+fi
 
 case "$mode" in
   systemd)

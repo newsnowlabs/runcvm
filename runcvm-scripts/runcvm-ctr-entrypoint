@@ -78,6 +78,22 @@ mkdir -p /.runcvm/state
 # NOW LOAD DEFAULT ENV AND PATH
 . $RUNCVM_GUEST/scripts/runcvm-ctr-defaults
 
+# The VM sees /.runcvm read-only, except /.runcvm/vm (see runcvm-runtime). /.runcvm/exitcode, where
+# a workload may write its exit status, leads to /.runcvm/vm/exitcode.
+ln -s vm/exitcode /.runcvm/exitcode
+
+# The keys for 'docker exec': dropbear's host key; and the key that runcvm-ctr-exec gives dbclient,
+# whose private half stays in /run, which the VM cannot see, and whose public half is the only key
+# dropbear accepts. Modes 0700 and 0600, by umask: dropbear refuses an authorized_keys file in a
+# directory that others can write to, and RUNCVM_SECCOMP=minimal allows no chmod call on x86-64.
+(
+  umask 077
+  mkdir /.runcvm/dropbear
+  dropbearkey -t ed25519 -f /.runcvm/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1
+  KEY_PUBLIC=$(dropbearkey -t rsa -s 2048 -f /run/.dropbear-key 2>/dev/null | grep ^ssh-rsa | cut -d' ' -f2)
+  echo "no-X11-forwarding ssh-rsa $KEY_PUBLIC" >/.runcvm/dropbear/authorized_keys
+)
+
 # SAVE THE WORKLOAD'S ENVIRONMENT, without RunCVM's own variables, NUL-separated, for
 # runcvm-vm-start
 workload_env env

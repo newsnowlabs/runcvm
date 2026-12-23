@@ -6,16 +6,16 @@
 # Load defaults and aliases
 . $RUNCVM_GUEST/scripts/runcvm-ctr-defaults
 
-if [ -f /.runcvm/once ]; then
+if [ -f /.runcvm/vm/once ]; then
   # The workload has exited. Where runcvm-exit-watcher runs (with --init), give it up to 5 seconds
   # to save the workload's exit status before powering off.
-  if [ -f /.runcvm/state/exit-watcher.ready ]; then
-    for ((i = 0; i < 50; i++)); do [ -f /.runcvm/state/exit-watcher.done ] && break; busybox usleep 100000; done
+  if [ -f /.runcvm/vm/exit-watcher.ready ]; then
+    for ((i = 0; i < 50; i++)); do [ -f /.runcvm/vm/exit-watcher.done ] && break; busybox usleep 100000; done
   fi
   poweroff
   exit 0
 else
-  touch /.runcvm/once
+  touch /.runcvm/vm/once
 fi
 
 # Change to the working directory, saved NUL-separated by runcvm-ctr-entrypoint
@@ -35,7 +35,7 @@ mapfile -d '' -t env </.runcvm/env
 
 # Record this process's ID, which the workload keeps through the execs below, for
 # runcvm-exit-watcher (with --init)
-echo $$ >/.runcvm/state/workload.pid
+echo $$ >/.runcvm/vm/workload.pid
 
 # Run the entrypoint with the workload's environment alone
 IFS=':' read -r uid gid additionalGids <<< "$RUNCVM_UIDGID"

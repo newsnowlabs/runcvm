@@ -106,7 +106,7 @@ if t.check("unmountable: first Container/VM exit status", 0, first.returncode, f
     status_ok = t.check("unmountable: second Container/VM exit status", 241, second.returncode)
     reported = t.check("unmountable: error names what was left unmounted", True,
                        "RunCVM: Error: mounting the filesystems in /.runcvm/fstab failed, leaving unmounted: "
-                       "/.runcvm/disks/0 /srv/a" in second.stdout)
+                       "/.runcvm/vm/disks/0 /srv/a" in second.stdout)
     if not t.check("unmountable: error claims no missing directory", False,
                    "has no directory" in second.stdout) or not reported or not status_ok:
         t.log("output:\n%s" % second.stdout)

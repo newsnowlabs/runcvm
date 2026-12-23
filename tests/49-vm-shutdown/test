@@ -19,7 +19,7 @@
 - In each case with a disk, a file written to the ext4 disk, and not
   synced, is intact afterwards, read by a new Container/VM, whose kernel
   needs no journal recovery to mount the disk.
-- The method recorded in /.runcvm/state/shutdown by default: 'systemd' for
+- The method recorded in /.runcvm/vm/shutdown by default: 'systemd' for
   systemd, 'busybox' with --init or with busybox init as the entrypoint
   (alpine's /sbin/init), 'all' otherwise.
 - RUNCVM_SHUTDOWN=signal:USR1 sends the VM's PID 1 SIGUSR1, which an
@@ -145,7 +145,7 @@ def run(c):
         if r.returncode != 0 or not booted(container, image):
             result["error"] = r.stdout + t.docker("logs", container).stdout
             return result
-        result["mode"] = t.docker("exec", container, "cat", "/.runcvm/state/shutdown").stdout.strip()
+        result["mode"] = t.docker("exec", container, "cat", "/.runcvm/vm/shutdown").stdout.strip()
         if c["end"] is None:
             t.docker("rm", "-f", container)
             return result
@@ -188,7 +188,7 @@ for c, result in zip(CASES, t.parallel(run, CASES, remove=True)):
         t.log("output:\n%s" % result["error"])
         continue
     if "mode" in result:
-        t.check("%s: /.runcvm/state/shutdown" % name, c["mode"], result["mode"])
+        t.check("%s: /.runcvm/vm/shutdown" % name, c["mode"], result["mode"])
     if "skip" in result:
         t.skip_check("%s: stopped with SIGRTMIN+3" % name, result["skip"])
         continue

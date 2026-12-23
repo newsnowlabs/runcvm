@@ -1129,7 +1129,7 @@ With `prealloc=on`, every time the Container/VM starts, RunCVM allocates every b
 
 #### Disk layouts
 
-A disk with layout `subdirs`, the default, holds a top-level directory for each destination, prepopulated from it. On every boot, the disk is mounted at a hidden mountpoint, `/.runcvm/disks/<n>` (where `<n>` counts disks from 0 in `RUNCVM_DISKS` order), and each directory is bind-mounted over its destination. Such a disk is created with the filesystem label `runcvm-subdirs` (`rcvm-subdirs` for `xfs`, whose labels are at most 12 characters), by which RunCVM recognises its layout thereafter; relabelling the disk would change how it is mounted.
+A disk with layout `subdirs`, the default, holds a top-level directory for each destination, prepopulated from it. On every boot, the disk is mounted at a hidden mountpoint, `/.runcvm/vm/disks/<n>` (where `<n>` counts disks from 0 in `RUNCVM_DISKS` order), and each directory is bind-mounted over its destination. Such a disk is created with the filesystem label `runcvm-subdirs` (`rcvm-subdirs` for `xfs`, whose labels are at most 12 characters), by which RunCVM recognises its layout thereafter; relabelling the disk would change how it is mounted.
 
 Each directory is named after its destination: the path without its leading `/`, with each `%`, `-` and `=` encoded as `%25`, `%2D` and `%3D`, and then each `/` replaced by `-`. For example, `/var/lib/docker` is held in `var-lib-docker`, `/a/b` in `a-b`, and `/a-b` in `a%2Db`. The name depends only on the destination, so it is the same on every boot, and distinct destinations always have distinct names.
 
@@ -1240,7 +1240,7 @@ docker run -it --runtime=runcvm --init --mount=type=volume,src=runcvm-disks,dst=
 Sets what RunCVM's fstab lists of the volumes and bind mounts that a disk or tmpfs mount hides (see [`RUNCVM_DISKS`](#runcvm_disks)), which RunCVM holds during boot and mounts again over the disk or tmpfs mount. RunCVM's fstab lists every disk other than a whole-root disk (which `runcvm-vm-init` mounts itself, before anything else; see [Whole-root disks](#whole-root-disks)) and every tmpfs mount, in the order they are mounted, and is mounted over the image's `/etc/fstab`. Where there are no such mounts, as with a whole-root disk alone, RunCVM writes no fstab, and the image's `/etc/fstab` is left as it is.
 
 - `disks`: each such volume and bind mount appears only as a comment, `#runcvm-held <id> <path>`, in its place among the mounts, and the tmpfs that held it during boot is detached, leaving nothing of it in the VM. Unmounting the volume, or restarting a systemd mount unit above it (such as `home.mount` for a volume at `/home/user/shared` below a disk at `/home`), loses it until the Container/VM restarts. An image without an `/etc/fstab` is left without one.
-- `all`: each appears as a bind mount from where it is held, `/.runcvm/submounts/<id> <path> none bind 0 0`, and the tmpfs holding it stays mounted at `/.runcvm/submounts`, so that `mount -a` mounts it again, as systemd does when restarting the volume's own mount unit, or the unit of a mount above it (such as `home.mount`; systemd restarts the volume's unit in a job of its own, which `systemctl restart home.mount` does not wait for). An image without an `/etc/fstab`, such as `almalinux/9-init`, is given an empty one, for RunCVM's to be mounted over. Without a whole-root disk, that file is in the container's own filesystem, and is created there only at this setting's request. Where it cannot be created, as on a read-only root, the Container/VM boots without RunCVM's fstab, which means `mount -a` and systemd will not be able to mount the held volumes again; a console warning says so.
+- `all`: each appears as a bind mount from where it is held, `/.runcvm/vm/submounts/<id> <path> none bind 0 0`, and the tmpfs holding it stays mounted at `/.runcvm/vm/submounts`, so that `mount -a` mounts it again, as systemd does when restarting the volume's own mount unit, or the unit of a mount above it (such as `home.mount`; systemd restarts the volume's unit in a job of its own, which `systemctl restart home.mount` does not wait for). An image without an `/etc/fstab`, such as `almalinux/9-init`, is given an empty one, for RunCVM's to be mounted over. Without a whole-root disk, that file is in the container's own filesystem, and is created there only at this setting's request. Where it cannot be created, as on a read-only root, the Container/VM boots without RunCVM's fstab, which means `mount -a` and systemd will not be able to mount the held volumes again; a console warning says so.
 
 Paths in RunCVM's fstab are written with fstab's octal escapes for space and `\` (`\040` and `\134`; and, as a safeguard, for tab and newline, which no mount path may contain), which `mount`, systemd and RunCVM decode.
 
@@ -1719,7 +1719,9 @@ In more detail, the RunCVM runtime `create` process:
    - Extract and delete all requested tmpfs mounts (these will be independently mounted by the VM).
    - Add a bind mount from `/` to `/vm` that will recursively mount the following preceding mounts:
       - A read-only bind mount from `/opt/runcvm` on the host to `/.runcvm/guest` in the container, inside the tmpfs below.
+      - A tmpfs mounted at `/.runcvm/vm`, inside the tmpfs below, for the files that the VM writes.
       - A tmpfs mounted at `/.runcvm`
+   - Add a read-only bind mount from `/.runcvm` to `/vm/.runcvm`, over the copy that the bind mount above makes. The VM sees `/.runcvm` read-only, except `/.runcvm/vm`. The container's mount refuses the VM's writes, so a remount in the VM has no effect. `/.runcvm/exitcode` is a symbolic link to `vm/exitcode`, so a workload can write its exit status there.
    - Add a tmpfs at `/run` in the container only.
    - Map all requested bind mounts from their original mountpoint `<mnt>` to `/vm/<mnt>` (except where `<mnt>` is at or below `/disks`).
    - Determine a suitable VM launch kernel by looking for one inside the container's image, choosing a stock RunCVM kernel matching the image, or according to an env var argument.
@@ -1740,6 +1742,7 @@ In more detail, the RunCVM runtime `create` process:
 The `runcvm-ctr-entrypoint`:
 - Is always launched as PID1 within the standard Docker container.
 - Saves the container's originally-intended entrypoint and command line, the workload's environment variables (the container's, without RunCVM's own `RUNCVM_*` settings), RunCVM's own environment and network configuration (IPv4, and IPv6 if a global IPv6 address is present) to files inside `/.runcvm`.
+- Creates the keys for `docker exec`: `dropbear`'s host key, and the key that `dbclient` uses. The private half of the `dbclient` key stays in the container's `/run`, which the VM cannot see.
 - Creates a bridge (acting as a hub) for each container network interface, to join that interface to a VM tap network interface.
 - Launches `virtiofsd` to serve the container's root filesystem.
 - Configures `/etc/resolv.conf` in the container.

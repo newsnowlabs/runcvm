@@ -6,7 +6,7 @@
 # Load defaults and aliases
 . $RUNCVM_GUEST/scripts/runcvm-ctr-defaults
 
-OPTS=(--retry-path --statedir /.runcvm --pidfile /.runcvm/qemu-ga.pid)
+OPTS=(--retry-path --statedir /.runcvm/vm --pidfile /.runcvm/vm/qemu-ga.pid)
 
 # Find the guest agent's virtio-serial port by the name runcvm-ctr-qemu gives it, in sysfs: the
 # /dev/virtio-ports/<name> links exist only where udev or mdev made them, and the agent's port is
