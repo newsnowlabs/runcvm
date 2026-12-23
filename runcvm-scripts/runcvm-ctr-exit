@@ -51,12 +51,14 @@ read_kernel_panic() {
 if [ -f /.runcvm/state/exitcode ]; then
   read -r CODE </.runcvm/state/exitcode
 elif [ -e /.runcvm/vm/exitcode ] || [ -L /.runcvm/vm/exitcode ]; then
-  # A regular file, which holds a whole number, in base 10, reduced modulo 256. Anything else gives
-  # EXIT_VM_FAILURE, and its content never reaches arithmetic: the VM writes this file.
+  # A regular file, which holds a whole number, in base 10, reduced modulo 256: 10# keeps a leading
+  # zero from making the digits octal, and the sign goes outside it, as 10# accepts none. Anything
+  # else gives EXIT_VM_FAILURE, and its content never reaches arithmetic: the VM writes this file.
   CODE=
   [ -f /.runcvm/vm/exitcode ] && ! [ -L /.runcvm/vm/exitcode ] && read -r -n 32 CODE </.runcvm/vm/exitcode
   if [[ "$CODE" =~ ^([-+]?)([0-9]+)$ ]]; then
-    CODE=$(( ${BASH_REMATCH[1]}10#${BASH_REMATCH[2]} & 255 ))
+    sign=${BASH_REMATCH[1]} digits=${BASH_REMATCH[2]}
+    CODE=$(( ${sign}10#$digits & 255 ))
   else
     echo "RunCVM: Error: /.runcvm/exitcode does not hold a whole number" >&2
     CODE=$EXIT_VM_FAILURE
