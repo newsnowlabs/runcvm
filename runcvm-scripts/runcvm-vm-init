@@ -586,7 +586,7 @@ if [ -f /.runcvm/fstab ]; then
     fi
   fi
   if [ -e /etc/fstab ]; then
-    # From a copy in /.runcvm/vm, so that /etc/fstab stays writable.
+    # From a copy in /.runcvm/vm, so that /etc/fstab is writable.
     busybox cp /.runcvm/fstab /.runcvm/vm/fstab && \
       mount -i --options-source=disable --bind /.runcvm/vm/fstab /etc/fstab || vm_init_error "/.runcvm/fstab cannot be mounted over /etc/fstab"
   fi
