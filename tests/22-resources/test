@@ -14,11 +14,14 @@
   --cpus's CPU count. Without --cpus, there is no quota. (Checked where the host uses
   cgroup v2.)
 - RUNCVM_KERNEL_APPEND is appended to the VM kernel's command line.
-- 'docker update' of a memory or CPU resource (--memory, --memory-swap,
-  --cpus, --cpu-shares, --cpuset-cpus) fails, with RunCVM's error, and the
-  container's limits and the engine's record of them stay as they were;
-  'docker update --pids-limit' still sets the container's pids.max.
-  (Checked where the host uses cgroup v2.)
+- 'docker update' of a running Container/VM's memory and CPU resources
+  (--memory, --memory-swap, --cpus, --cpu-shares, --cpuset-cpus) succeeds,
+  and takes effect at its next start, with RunCVM's memory allowance and
+  CPU headroom: until then, the container's limits and the VM are
+  unchanged. Podman before 5 does not keep an update for the next start,
+  so there the next start keeps the original resources. 'docker update
+  --pids-limit' takes effect at once. (Checked where the host uses cgroup
+  v2.)
 - The VM kernel's command line has initramfs_async=0.
 
 The expected values describe current behaviour. A change to it must update
@@ -130,19 +133,25 @@ for (name, opts, cpus, memory, quota), result in zip(CASES, t.parallel(run, CASE
         t.check("%s: argument on the kernel command line" % name, True, "runcvm.test=marker" in cmdline.split(),
                 context=cmdline)
 
-# 'docker update': (name, options) of each update that RunCVM refuses.
-UPDATE_DENIED = [
-    ("memory", ["--memory=1g"]),
-    ("memory-swap", ["--memory=768m", "--memory-swap=1g"]),
-    ("cpus", ["--cpus=1"]),
-    ("cpu-shares", ["--cpu-shares=512"]),
-    ("cpuset-cpus", ["--cpuset-cpus=0"]),
-    ("memory-and-pids-limit", ["--memory=1g", "--pids-limit=300"]),
-]
-UPDATE_ERROR = "memory and CPU resources cannot change after it is created"
-LIMITS = ("memory.max", "memory.swap.max", "cpu.max", "cpu.weight", "cpuset.cpus", "pids.max")
-RECORD = "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.CpuQuota}} " \
-         "{{.HostConfig.CpuShares}} {{.HostConfig.CpusetCpus}}"
+# 'docker update' of a running Container/VM, created with --cpus=2 --memory=768m: memory and CPU
+# resources take effect at the next start, so the running Container/VM keeps its limits and VM;
+# --pids-limit takes effect at once.
+UPDATE = ["--memory=1g", "--memory-swap=2g", "--cpus=1", "--cpu-shares=512", "--cpuset-cpus=0"]
+LIMITS = ("memory.max", "cpu.max", "cpu.weight", "cpuset.cpus")
+
+
+def vm_size(container):
+    """The VM's CPU count and memory (MiB), as '<cpus> <MiB>'."""
+    return t.docker("exec", container, "sh", "-c",
+                    "echo $(nproc) $(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))").stdout.strip()
+
+
+# Podman before 5 does not keep an update for the container's next start.
+engine_version = t.docker("version", "--format", "{{.Client.Version}}").stdout.strip()
+engine_major = engine_version.split(".")[0]
+KEEPS_UPDATE = not (t.ENGINE == "podman" and engine_major.isdigit() and int(engine_major) < 5)
+t.log("update: %s %s %s an update for the next start" % (t.ENGINE, engine_version,
+                                                           "keeps" if KEEPS_UPDATE else "does not keep"))
 
 container = t.unique("update")
 t.cleanup_container(container)
@@ -154,20 +163,35 @@ elif cpu_max(container) is None:
     t.log("update: container's cgroup not readable (cgroup v1?); 'docker update' not checked")
 else:
     limits = {f: cgroup_file(container, f) for f in LIMITS}
-    record = t.docker("inspect", "-f", RECORD, container).stdout.strip()
-    for name, opts in UPDATE_DENIED:
-        r = t.docker("update", *opts, container)
-        t.check("update %s: fails" % name, True, r.returncode != 0, context=r.stdout)
-        t.check("update %s: RunCVM's error" % name, True, UPDATE_ERROR in r.stdout,
-                context=r.stdout)
-        t.check("update %s: container's limits unchanged" % name, limits,
-                {f: cgroup_file(container, f) for f in LIMITS})
-        t.check("update %s: engine's record unchanged" % name, record,
-                t.docker("inspect", "-f", RECORD, container).stdout.strip())
+    size = vm_size(container)
+    r = t.docker("update", *UPDATE, container)
+    t.check("update memory and CPUs: succeeds", 0, r.returncode, context=r.stdout)
+    t.check("update memory and CPUs: container's limits unchanged until the next start", limits,
+            {f: cgroup_file(container, f) for f in LIMITS})
+    t.check("update memory and CPUs: VM unchanged until the next start", size, vm_size(container))
     r = t.docker("update", "--pids-limit=200", container)
     t.check("update pids-limit: succeeds", 0, r.returncode, context=r.stdout)
-    t.check("update pids-limit: container's pids.max", "200", cgroup_file(container, "pids.max"))
-    t.check("update pids-limit: VM still answers", True, t.wait_for_exec(container, 30))
+    t.check("update pids-limit: container's pids.max at once", "200", cgroup_file(container, "pids.max"))
+
+    t.docker("stop", "-t", "1", container)
+    r = t.docker("start", container)
+    if r.returncode != 0 or not t.wait_for_exec(container, BOOT_TIMEOUT):
+        t.check("update: Container/VM restarted", True, False, context=r.stdout)
+    elif KEEPS_UPDATE:
+        # The memory limit is the VM's memory plus RunCVM's 256M; the quota, one CPU plus the
+        # default headroom of one.
+        t.check("update, next start: container's memory.max", str((1024 + 256) * 1024 * 1024),
+                cgroup_file(container, "memory.max"))
+        t.check("update, next start: container's cpu.max", "200000 100000", cgroup_file(container, "cpu.max"))
+        t.check("update, next start: container's cpuset.cpus", "0", cgroup_file(container, "cpuset.cpus"))
+        cpus, mem = (vm_size(container).split() + ["0", "0"])[:2]
+        t.check("update, next start: VM CPUs", "1", cpus)
+        t.check("update, next start: VM memory about 1024M (MemTotal %sM)" % mem, True,
+                1024 * (0.84 if platform.machine() == "aarch64" else 0.88) <= int(mem) <= 1024)
+    else:
+        t.check("update, next start: container's limits as created", limits,
+                {f: cgroup_file(container, f) for f in LIMITS})
+        t.check("update, next start: VM as created", size, vm_size(container))
 t.docker("rm", "-f", container)
 
 t.finish()

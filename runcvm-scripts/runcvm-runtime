@@ -1359,22 +1359,28 @@ elif [ "$COMMAND" = "update" ]; then
   #   runc update [command options] <container-id>
   #
   # The new resources come as OCI JSON (--resources <file>, or - for stdin), as Docker and Podman
-  # give them, or as options (e.g. --memory). Each names only the resources that change.
+  # give them, or as options (e.g. --memory). Docker and Podman 4 give only the resources that
+  # change; Podman 5 and later give every resource, from their own record, on each update.
   #
-  # A Container/VM's VM keeps the memory and CPUs that it starts with, and its container's memory
-  # limit and CPU quota include RunCVM's allowance for QEMU and virtiofsd: a lower limit can get
-  # QEMU killed when the VM uses its memory. So any change to the memory or CPU resources (the
-  # cgroup cpu and cpuset controllers, both under OCI's "cpu") fails, and runc does not run.
-  # Other changes (e.g. --pids-limit) go to runc unchanged.
+  # The memory and CPU resources (OCI's "memory" and "cpu", which covers the cgroup cpu and cpuset
+  # controllers) take effect when the Container/VM next starts: the engine records them, and
+  # 'create' then sizes the VM from them and adds RunCVM's allowance for QEMU and virtiofsd. So
+  # 'update' removes them, with any unified cgroup v2 setting for those controllers, and passes
+  # the rest (e.g. --pids-limit) to runc, always as JSON on stdin. runc must never get them:
+  # a memory limit without RunCVM's allowance can get QEMU killed when the VM uses its memory,
+  # and the running VM keeps the memory and CPUs that it started with.
+  # The runtime's global options and 'update', without the options that follow it.
+  UPDATE_ARGS=("${COMMAND_LINE[@]:0:$(( ${#COMMAND_LINE[@]} - $# ))}")
   RESOURCES=
-  DENIED=()
+  ARGS=()
   while [ $# -gt 0 ]
   do
     case "$1" in
       --resources|-r) RESOURCES="$2"; shift ;;
       --resources=*) RESOURCES="${1#*=}" ;;
-      --memory|--memory-swap|--memory-reservation|--kernel-memory|--kernel-memory-tcp|--cpu-*|--cpuset-*) DENIED+=("$1"); shift ;;
-      --memory=*|--memory-swap=*|--memory-reservation=*|--kernel-memory=*|--kernel-memory-tcp=*|--cpu-*=*|--cpuset-*=*) DENIED+=("${1%%=*}") ;;
+      --memory|--memory-swap|--memory-reservation|--kernel-memory|--kernel-memory-tcp|--cpu-*|--cpuset-*) shift ;;
+      --memory=*|--memory-swap=*|--memory-reservation=*|--kernel-memory=*|--kernel-memory-tcp=*|--cpu-*=*|--cpuset-*=*) ;;
+      *) ARGS+=("$1") ;;
     esac
     shift
   done
@@ -1386,21 +1392,16 @@ elif [ "$COMMAND" = "update" ]; then
   fi
 
   if [ -n "$RESOURCES" ]; then
-    FIELDS=$(jq -r '[(.memory | objects | to_entries[] | select(.value != null) | "memory." + .key),
-         (.cpu | objects | to_entries[] | select(.value != null) | "cpu." + .key)] | join(" ")' <<<"$RESOURCES_JSON") \
-      || error "cannot parse the resources given to 'update'"
-    [ -n "$FIELDS" ] && DENIED+=($FIELDS)
-  fi
-
-  if [ ${#DENIED[@]} -gt 0 ]; then
-    error "a Container/VM's memory and CPU resources cannot change after it is created, as its VM keeps the memory and CPUs it starts with (${DENIED[*]}); create a new Container/VM with the new resources"
-  fi
-
-  if [ "$RESOURCES" = "-" ]; then
+    RESOURCES_JSON=$(jq -c 'del(.memory, .cpu)
+      | if .unified then .unified |= with_entries(select(.key | test("^(memory|cpu|cpuset)\\.") | not)) else . end' \
+      <<<"$RESOURCES_JSON") || error "cannot parse the resources given to 'update'"
+    debug && log "update: resources passed to runc: $RESOURCES_JSON"
     debug && log "--- LOG ENDS ---"
-    PATH="$HOST_PATH" exec "$RUNC" "${COMMAND_LINE[@]}" <<<"$RESOURCES_JSON"
+    PATH="$HOST_PATH" exec "$RUNC" "${UPDATE_ARGS[@]}" --resources=- "${ARGS[@]}" <<<"$RESOURCES_JSON"
   fi
 
+  debug && log "--- LOG ENDS ---"
+  PATH="$HOST_PATH" exec "$RUNC" "${UPDATE_ARGS[@]}" "${ARGS[@]}"
 fi
 
 debug && log "--- LOG ENDS ---"

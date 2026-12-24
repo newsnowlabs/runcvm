@@ -5,8 +5,8 @@ its options, architecture and limitations; read its "How RunCVM works" section b
 the runtime or the scripts.
 
 - `runcvm-scripts/runcvm-runtime` wraps `runc` and intercepts only `create`, `exec` and
-  `update` (which it refuses for memory and CPU resources); everything else passes straight
-  through.
+  `update` (from which it removes memory and CPU resources, which take effect at the next
+  `create`); everything else passes straight through.
 - `runcvm-ctr-*` scripts run in the container, before and alongside QEMU; `runcvm-vm-*` scripts
   run inside the VM. Both run under the RunCVM package's own bash and tools in
   `/.runcvm/guest` (a read-only bind of `/opt/runcvm`), never the image's.
