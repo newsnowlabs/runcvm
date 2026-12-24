@@ -4,8 +4,9 @@ RunCVM is an OCI runtime that launches standard container images as VMs. `README
 its options, architecture and limitations; read its "How RunCVM works" section before changing
 the runtime or the scripts.
 
-- `runcvm-scripts/runcvm-runtime` wraps `runc` and intercepts only `create` and `exec`;
-  everything else passes straight through.
+- `runcvm-scripts/runcvm-runtime` wraps `runc` and intercepts only `create`, `exec` and
+  `update` (from which it removes memory and CPU resources, which take effect at the next
+  `create`); everything else passes straight through.
 - `runcvm-ctr-*` scripts run in the container, before and alongside QEMU; `runcvm-vm-*` scripts
   run inside the VM. Both run under the RunCVM package's own bash and tools in
   `/.runcvm/guest` (a read-only bind of `/opt/runcvm`), never the image's.
