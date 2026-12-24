@@ -1366,7 +1366,8 @@ elif [ "$COMMAND" = "update" ]; then
   # controllers) take effect when the Container/VM next starts: the engine records them, and
   # 'create' then sizes the VM from them and adds RunCVM's allowance for QEMU and virtiofsd. So
   # 'update' removes them, with any unified cgroup v2 setting for those controllers, and passes
-  # the rest (e.g. --pids-limit) to runc, always as JSON on stdin. runc must never get them:
+  # the rest (e.g. --pids-limit) to runc: given --resources, as JSON on stdin, so that the
+  # engine's file stays unchanged; otherwise, as options. runc must never get them:
   # a memory limit without RunCVM's allowance can get QEMU killed when the VM uses its memory,
   # and the running VM keeps the memory and CPUs that it started with.
   # The runtime's global options and 'update', without the options that follow it.
