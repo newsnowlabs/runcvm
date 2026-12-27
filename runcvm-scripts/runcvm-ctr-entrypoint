@@ -91,6 +91,10 @@ ln -s vm/exitcode /.runcvm/exitcode
   mkdir /.runcvm/dropbear
   dropbearkey -t ed25519 -f /.runcvm/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1
   KEY_PUBLIC=$(dropbearkey -t rsa -s 2048 -f /run/.dropbear-key 2>/dev/null | grep ^ssh-rsa | cut -d' ' -f2)
+  if [ -z "$KEY_PUBLIC" ]; then
+    echo "RunCVM: Error: dropbearkey made no key for 'docker exec'" >&2
+    exit $EXIT_VM_FAILURE
+  fi
   echo "no-X11-forwarding ssh-rsa $KEY_PUBLIC" >/.runcvm/dropbear/authorized_keys
 )
 
