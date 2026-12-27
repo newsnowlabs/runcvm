@@ -52,6 +52,8 @@ CASES = [
     ("exitcode-file-minus-1", [], "echo -1 >/.runcvm/exitcode", (255, 255)),
     ("exitcode-file-08", [], "echo 08 >/.runcvm/exitcode; exit 3", (8, 8)),
     ("exitcode-file-not-number", [], "echo five >/.runcvm/exitcode; exit 3", (242, 242)),
+    # 20 digits: more than bash's 64-bit arithmetic holds
+    ("exitcode-file-20-digits", [], "echo 00000000000000000007 >/.runcvm/exitcode; exit 3", (242, 242)),
     # The content holds a command, which would print CMD_RAN if runcvm-ctr-exit evaluated it.
     ("exitcode-file-command", [], "echo 'a[$(printf %s-%s CMD RAN >&2)]' >/.runcvm/exitcode; exit 3", (242, 242)),
     ("qemu-exit-7", [], QEMU_EXIT + " 7", (7, 7)),
@@ -99,7 +101,7 @@ for (init, (name, opts, command, expected)), r in zip(RUNS, results):
     if name == "vm-init-failure":
         t.check("%s, %s: output reports the failure" % (name, "--init" if init else "no --init"),
                 True, VM_INIT_FAILED in r.stdout, context=r.stdout)
-    if name in ("exitcode-file-not-number", "exitcode-file-command"):
+    if name in ("exitcode-file-not-number", "exitcode-file-20-digits", "exitcode-file-command"):
         t.check("%s, %s: output reports the content" % (name, "--init" if init else "no --init"),
                 True, EXITCODE_INVALID in r.stdout, context=r.stdout)
     if name == "exitcode-file-command":
