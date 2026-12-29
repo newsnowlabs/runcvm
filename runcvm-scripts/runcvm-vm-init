@@ -624,24 +624,16 @@ else
   cgroupfs_mount "${RUNCVM_CGROUPFS:-2}"
 fi
 
-# Record how runcvm-ctr-shutdown asks the guest to power off, as RUNCVM_SHUTDOWN requests; by
-# default ('auto'), as the guest's init understands: 'busybox' for RunCVM's own init (--init) or
-# an entrypoint .../init that is busybox's; 'systemd' for systemd; otherwise 'all'.
-case "${RUNCVM_SHUTDOWN:-auto}" in
-  auto)
-    if [ "$RUNCVM_INIT" = "1" ] || [[ "${ARGS[0]}" =~ /init$ && "$ARGS_INIT" =~ /busybox$ ]]; then
-      shutdown_mode=busybox
-    elif [[ "$ARGS_INIT" =~ /systemd$ ]]; then
-      shutdown_mode=systemd
-    else
-      shutdown_mode=all
-    fi
-    ;;
-  *)
-    shutdown_mode="$RUNCVM_SHUTDOWN"
-    ;;
-esac
-echo "$shutdown_mode" >/.runcvm/vm/shutdown
+# Record the guest's init, from which runcvm-ctr-shutdown chooses how to power off the guest for
+# RUNCVM_SHUTDOWN=auto: 'busybox' for RunCVM's own init (--init) or an entrypoint .../init that is
+# busybox's; 'systemd' for systemd; otherwise 'other'.
+if [ "$RUNCVM_INIT" = "1" ] || [[ "${ARGS[0]}" =~ /init$ && "$ARGS_INIT" =~ /busybox$ ]]; then
+  echo busybox >/.runcvm/vm/init
+elif [[ "$ARGS_INIT" =~ /systemd$ ]]; then
+  echo systemd >/.runcvm/vm/init
+else
+  echo other >/.runcvm/vm/init
+fi
 
 # Load choice of console device
 read -r CONSOLE_DEVICE </.runcvm/console
