@@ -423,7 +423,7 @@ patch_binaries_and_libs_rpath() {
       # To prevent this, we un-hardlink any hardlinked files before we patch them.
       replace_link "$lib"
 
-      p=$(dirname "$lib" | sed -r "s|^$BUNDELF_CODE_PATH_REGEX[/]+||; s|[^/]+|..|g")
+      p=$(dirname "$lib" | sed -r "s|^${BUNDELF_CODE_PATH_REGEX}[/]+||; s|[^/]+|..|g")
       # rpath="\$ORIGIN/$p/lib:\$ORIGIN/$p/usr/lib:\$ORIGIN/$p/usr/lib/xtables"
       rpath="$(echo "$rpath_template" | sed "s|\$ORIGIN|\$ORIGIN/$p|g")"
 

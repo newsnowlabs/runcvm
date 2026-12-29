@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 images() { echo; }
 nodes() { echo; }
 volumes() { echo; }

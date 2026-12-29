@@ -1819,7 +1819,7 @@ for ((i = 0; i < 300; i++)); do
 done
 [ -S "$QEMU_VIRTIOFSD_SOCKET" ] || error "RunCVM: Error: virtiofsd socket $QEMU_VIRTIOFSD_SOCKET not created within 30s (see /run/.virtiofsd.log)" "$EXIT_VM_FAILURE"
 
-if [[ "$RUNCVM_BREAK" =~ preqemu ]]; then echo "Preparing to run: '$CMD' ${ARGS[@]@Q}"; bash; fi
+if [[ "$RUNCVM_BREAK" =~ preqemu ]]; then echo "Preparing to run: '$CMD' ${ARGS[*]@Q}"; bash; fi
 
 if [ "$RUNCVM_QEMU_DEBUG" = "1" ]; then
   "$CMD" "${ARGS[@]}" || echo "QEMU exited with code: $?" >&2
