@@ -436,8 +436,17 @@ do
     ip -6 route add "$DOCKER_RT6_NET" via "$DOCKER_RT6_GW" dev "$DOCKER_RT6_DEV" || true
 done </.runcvm/network/routes6
 
+# Mount the VM's resolv.conf, where runcvm-ctr-entrypoint wrote one, over the container's
+# /etc/resolv.conf, from a copy in /.runcvm/vm, so that /etc/resolv.conf is writable. Without one,
+# the VM uses the container's file as it is.
+if [ -f /.runcvm/resolv.conf ]; then
+  busybox cp -p /.runcvm/resolv.conf /.runcvm/vm/resolv.conf && \
+    mount -i --options-source=disable --bind /.runcvm/vm/resolv.conf /etc/resolv.conf || \
+    vm_init_error "/.runcvm/resolv.conf cannot be mounted over /etc/resolv.conf"
+fi
+
 # TODO
-# - bind-mount or overwrite /etc/resolv.conf, /etc/hosts and /etc/hostname?
+# - bind-mount or overwrite /etc/hosts and /etc/hostname?
 
 # Setup hostname
 hostname -F /etc/hostname
