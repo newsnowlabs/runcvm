@@ -110,15 +110,15 @@ def run(init):
         t.check("%s, %s: volume below an xfs disk is visible" % (mode, boot), "cache",
                 out("cat", "/var/cache/app/vol/marker"))
 
-        # Neither disk with layout 'subdirs', whose directories are visible at /.runcvm/disks/<n>,
+        # Neither disk with layout 'subdirs', whose directories are visible at /.runcvm/vm/disks/<n>,
         # holds a copy of a mount's contents: each holds an empty mountpoint (an empty file, for
         # the file bind mount).
         t.check("%s, %s: disk 0 holds an empty mountpoint for the volume" % (mode, boot), "",
-                out("ls", "-A", "/.runcvm/disks/0/home/user/shared"))
+                out("ls", "-A", "/.runcvm/vm/disks/0/home/user/shared"))
         t.check("%s, %s: disk 0 holds an empty file for the file bind mount" % (mode, boot), "0",
-                out("stat", "-c", "%s", "/.runcvm/disks/0/home/user/LICENSE"))
+                out("stat", "-c", "%s", "/.runcvm/vm/disks/0/home/user/LICENSE"))
         t.check("%s, %s: xfs disk 2 holds an empty mountpoint for the volume" % (mode, boot), "",
-                out("ls", "-A", "/.runcvm/disks/2/var-cache-app/vol"))
+                out("ls", "-A", "/.runcvm/vm/disks/2/var-cache-app/vol"))
 
         tag = boot.split()[0]
         t.check_cmd("%s, %s: write to the volume in the VM" % (mode, boot),
@@ -128,7 +128,7 @@ def run(init):
         t.check("%s, %s: file written in the VM is in the volume" % (mode, boot), tag + "\n",
                 t.volume_read(shared, "from-vm-" + tag))
         t.check("%s, %s: file written beside the volume is on the disk" % (mode, boot), tag,
-                out("cat", "/.runcvm/disks/0/home/user/on-disk-" + tag))
+                out("cat", "/.runcvm/vm/disks/0/home/user/on-disk-" + tag))
         t.check("%s, %s: file written beside the volume is not in the volume" % (mode, boot), None,
                 t.volume_read(shared, "on-disk-" + tag))
 

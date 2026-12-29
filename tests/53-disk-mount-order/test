@@ -69,9 +69,9 @@
 - A whole-root disk with a new xfs disk: the xfs disk is populated from the
   image.
 - RUNCVM_FSTAB: with 'disks', /.runcvm/fstab marks a held volume with a
-  '#runcvm-held' comment, /.runcvm/submounts is gone, and an image without
+  '#runcvm-held' comment, /.runcvm/vm/submounts is gone, and an image without
   /etc/fstab is left without one; with 'all', it lists the volume as a bind
-  mount from /.runcvm/submounts, mounted over /etc/fstab (created if the image
+  mount from /.runcvm/vm/submounts, mounted over /etc/fstab (created if the image
   lacks one), and 'mount -a' mounts an unmounted held volume again, writes to
   it reaching the volume. Under systemd (almalinux/9-init, with and without
   an image /etc/fstab): no failed units, in both modes; with 'all', restarting
@@ -145,7 +145,7 @@ UNDER = 'mkdir -p /tmp/under && mount --bind "$1" /tmp/under && shift; '
 
 # (name, RUNCVM_DISKS, further docker run options, {path: the disk expected there, by its position in
 # RUNCVM_DISKS, or "tmpfs", "volume", "bind" or "root" (a whole-root disk)}). Every other disk has
-# layout 'subdirs', so it is mounted at /.runcvm/disks/<n>, whose device a path on it shares. Each
+# layout 'subdirs', so it is mounted at /.runcvm/vm/disks/<n>, whose device a path on it shares. Each
 # {vol} and {vol2} in the options is a new volume holding a file .vol; the bind mounts are of the
 # host's /opt/runcvm, which holds LICENSE and a directory scripts, so that a disk below the bind
 # mount is at an existing directory, and nothing is created on the host.
@@ -217,7 +217,7 @@ FSTAB_MODES = [(False, "disks"), (True, "disks"), (False, "all")]
 def run_layered(case):
     (name, disks, opts, expected), (init, fstab) = case
     name += "-%s-%s" % ("init" if init else "noinit", fstab)
-    paths = list(expected) + ["/.runcvm/disks/%d" % n for n in range(disks.count(";") + 1)]
+    paths = list(expected) + ["/.runcvm/vm/disks/%d" % n for n in range(disks.count(";") + 1)]
     return vm("layered-" + name, disks, mount_opts(opts, "layered-" + name), PROBE, *paths, init=init,
               env=["RUNCVM_FSTAB=" + fstab])
 
@@ -235,7 +235,7 @@ for ((name, disks, opts, expected), (init, fstab)), r in zip(LAYERED_RUNS, t.par
         fields = line.split()
         if len(fields) == 4:
             probed[fields[0]] = (fields[1], fields[2], fields[3])
-    disk_devices = [probed[p][0] for p in probed if p.startswith("/.runcvm/disks/")]
+    disk_devices = [probed[p][0] for p in probed if p.startswith("/.runcvm/vm/disks/")]
     ok = True
     for path, where in expected.items():
         dev, fstype, marker = probed.get(path, (None, None, None))
@@ -248,7 +248,7 @@ for ((name, disks, opts, expected), (init, fstab)), r in zip(LAYERED_RUNS, t.par
             ok &= t.check("%s: %s is the %s, not on a disk" % (name, path, kind), True,
                           marker == where and fstype != "tmpfs" and dev not in disk_devices)
         else:
-            disk = probed.get("/.runcvm/disks/%d" % where, (None, None, None))[0]
+            disk = probed.get("/.runcvm/vm/disks/%d" % where, (None, None, None))[0]
             ok &= t.check("%s: %s is on disk %d" % (name, path, where), True, disk is not None and dev == disk)
     if not ok:
         # Each line: path, device number, filesystem type, marker ('volume', 'bind' or '-').
@@ -258,7 +258,7 @@ for ((name, disks, opts, expected), (init, fstab)), r in zip(LAYERED_RUNS, t.par
 
 # A disk at /usr/share and one at /usr/share/apk: (name, RUNCVM_DISKS, the outer disk's position in
 # RUNCVM_DISKS). Each has layout 'subdirs', so the outer disk's directory for /usr/share/apk is
-# /.runcvm/disks/<n>/usr-share/apk.
+# /.runcvm/vm/disks/<n>/usr-share/apk.
 POPULATED = [
     ("ext4-outer-first", "/disks/a,/usr/share,ext4,64M;/disks/b,/usr/share/apk,ext4,16M", 0),
     ("ext4-outer-last", "/disks/b,/usr/share/apk,ext4,16M;/disks/a,/usr/share,ext4,64M", 1),
@@ -268,7 +268,7 @@ POPULATED = [
 
 # Prints the entries of the outer disk's directory for /usr/share/apk, then its mode, then the
 # number of entries in /usr/share/apk/keys.
-POPULATED_PROBE = ('d=/.runcvm/disks/$1/usr-share/apk; echo "entries=$(ls -A "$d" | tr "\\n" " ")"; '
+POPULATED_PROBE = ('d=/.runcvm/vm/disks/$1/usr-share/apk; echo "entries=$(ls -A "$d" | tr "\\n" " ")"; '
                    'echo "mode=$(stat -c %a "$d")"; '
                    'echo "keys=$(ls /usr/share/apk/keys | wc -l)"')
 
@@ -666,8 +666,8 @@ subprocess.run(["docker", "build", "-q", *t.labels(), "-t", no_fstab_image, "-"]
                input="FROM alpine\nRUN rm -f /etc/fstab\n", universal_newlines=True, stdout=subprocess.DEVNULL)
 t.cleanup_image(no_fstab_image)
 
-FSTAB_PROBE = ('grep -E "^(#runcvm-held|/.runcvm/submounts)" /.runcvm/fstab | sed "s/^/fstab=/"; '
-               '[ -d /.runcvm/submounts ] && echo submounts=yes || echo submounts=no; '
+FSTAB_PROBE = ('grep -E "^(#runcvm-held|/.runcvm/vm/submounts)" /.runcvm/fstab | sed "s/^/fstab=/"; '
+               '[ -d /.runcvm/vm/submounts ] && echo submounts=yes || echo submounts=no; '
                'if [ -e /etc/fstab ]; then cmp -s /etc/fstab /.runcvm/fstab && echo etc=ours || echo etc=other; '
                'else echo etc=none; fi; '
                'umount /data/v && [ ! -e /data/v/.vol ] && echo unmounted=yes; mount -a >/dev/null 2>&1; '
@@ -693,12 +693,12 @@ for (mode, image), (r, written) in zip(FSTAB, t.parallel(run_fstab, FSTAB)):
     v = values(r)
     if mode == "disks":
         ok = t.check("%s: fstab marks the held volume" % name, "#runcvm-held 0 /data/v", v.get("fstab"))
-        ok &= t.check("%s: /.runcvm/submounts is gone" % name, "no", v.get("submounts"))
+        ok &= t.check("%s: /.runcvm/vm/submounts is gone" % name, "no", v.get("submounts"))
         ok &= t.check("%s: /etc/fstab" % name, "ours" if has_fstab else "none", v.get("etc"))
     else:
-        ok = t.check("%s: fstab lists the held volume" % name, "/.runcvm/submounts/0 /data/v none bind 0 0",
+        ok = t.check("%s: fstab lists the held volume" % name, "/.runcvm/vm/submounts/0 /data/v none bind 0 0",
                      v.get("fstab"))
-        ok &= t.check("%s: /.runcvm/submounts is kept" % name, "yes", v.get("submounts"))
+        ok &= t.check("%s: /.runcvm/vm/submounts is kept" % name, "yes", v.get("submounts"))
         ok &= t.check("%s: /etc/fstab is ours" % name, "ours", v.get("etc"))
         ok &= t.check("%s: held volume unmounted" % name, "yes", v.get("unmounted"))
         ok &= t.check("%s: 'mount -a' mounts it again" % name, "yes", v.get("remounted"))

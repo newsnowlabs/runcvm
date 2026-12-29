@@ -15,8 +15,8 @@ security.capability).
   prepopulates ext4 disks in the container, nor virtiofsd, through which
   the VM copies the destinations for xfs and btrfs, can read trusted.*
   xattrs.
-- The 'subdirs' disks are mounted at /.runcvm/disks/0 and
-  /.runcvm/disks/1; /mp/one, /mp/two and /default are bind mounts of their
+- The 'subdirs' disks are mounted at /.runcvm/vm/disks/0 and
+  /.runcvm/vm/disks/1; /mp/one, /mp/two and /default are bind mounts of their
   directories 'mp-one', 'mp-two' and 'default'.
 - The 'root' disk holds its tree at its root, and is mounted directly at
   /single.
@@ -54,7 +54,7 @@ def disks(fs):
 
 
 DSTS = ("/mp/one", "/mp/two", "/default", "/single")
-MOUNTS = ("/.runcvm/disks/0", "/.runcvm/disks/1", "/.runcvm/disks/2") + DSTS
+MOUNTS = ("/.runcvm/vm/disks/0", "/.runcvm/vm/disks/1", "/.runcvm/vm/disks/2") + DSTS
 
 # The workload image: IMAGE with sample trees at /mp/one, /default and /single.
 image = t.unique("multipath-disks").lower()
@@ -184,22 +184,22 @@ for (fs, init), results in zip(items, t.parallel(run, items, remove=True)):
         compare("%s: %s on the disk matches its source" % (mode, dst), source[dst], results["disk"][dst])
 
     mounts = results["mounts"]
-    disk0 = mounts.get("/.runcvm/disks/0", (None, None))
-    t.check("%s: two-destination disk mounted at /.runcvm/disks/0" % mode, "/", disk0[1])
+    disk0 = mounts.get("/.runcvm/vm/disks/0", (None, None))
+    t.check("%s: two-destination disk mounted at /.runcvm/vm/disks/0" % mode, "/", disk0[1])
     t.check("%s: /mp/one is the disk's directory mp-one" % mode, (disk0[0], "/mp-one"), mounts.get("/mp/one"))
     t.check("%s: /mp/two is the disk's directory mp-two" % mode, (disk0[0], "/mp-two"), mounts.get("/mp/two"))
-    disk1 = mounts.get("/.runcvm/disks/1", (None, None))
-    t.check("%s: one-destination 'subdirs' disk mounted at /.runcvm/disks/1" % mode, "/", disk1[1])
+    disk1 = mounts.get("/.runcvm/vm/disks/1", (None, None))
+    t.check("%s: one-destination 'subdirs' disk mounted at /.runcvm/vm/disks/1" % mode, "/", disk1[1])
     t.check("%s: /default is the second disk's directory default" % mode, (disk1[0], "/default"), mounts.get("/default"))
-    t.check("%s: no /.runcvm/disks/2 for the 'root' disk" % mode, None, mounts.get("/.runcvm/disks/2"))
+    t.check("%s: no /.runcvm/vm/disks/2 for the 'root' disk" % mode, None, mounts.get("/.runcvm/vm/disks/2"))
     single = mounts.get("/single", (None, None))
     t.check("%s: /single is mounted from the root of its own disk" % mode, "/", single[1])
     t.check("%s: /single's disk is a third disk" % mode, True, single[0] not in (disk0[0], disk1[0], None))
     fstab = results["fstab"].splitlines()
     t.check("%s: fstab binds /mp/one and /mp/two" % mode, True,
-            "/.runcvm/disks/0/mp-one /mp/one none bind 0 0" in fstab
-            and "/.runcvm/disks/0/mp-two /mp/two none bind 0 0" in fstab
-            and "/.runcvm/disks/1/default /default none bind 0 0" in fstab, results["fstab"])
+            "/.runcvm/vm/disks/0/mp-one /mp/one none bind 0 0" in fstab
+            and "/.runcvm/vm/disks/0/mp-two /mp/two none bind 0 0" in fstab
+            and "/.runcvm/vm/disks/1/default /default none bind 0 0" in fstab, results["fstab"])
 
     if "restart-error" in results:
         t.check("%s: Container/VM restarted" % mode, True, False)

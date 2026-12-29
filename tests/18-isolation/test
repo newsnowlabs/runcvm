@@ -3,6 +3,11 @@
 
 - /.runcvm, RunCVM's private state, is accessible only to root.
 - /.runcvm/guest, the RunCVM package, is read-only even to root.
+- /.runcvm is read-only to root in the VM, except /.runcvm/vm, the files
+  the VM writes. The container's mount enforces this, so a remount in the
+  VM does not change it. /.runcvm/exitcode, through which a workload sets
+  its exit status, and /etc/fstab are writable, and non-root can read
+  /etc/fstab.
 - /opt/runcvm (the package's path on the host) is not visible in the VM.
 - RUNCVM_* settings given to 'docker run' do not reach the workload's
   environment, either at start or under 'docker exec'.
@@ -21,9 +26,10 @@ t.cleanup_container(name)
 volume = t.unique("isolation")
 t.volume_create(volume)
 
-# The entrypoint records its environment on a volume, then waits.
+# The entrypoint records its environment on a volume, then waits. The tmpfs gives RunCVM's
+# /etc/fstab an entry.
 t.docker("run", "-d", "--name", name, *t.labels(), "--runtime=" + t.RUNTIME, *t.vm_opts(),
-         "--env=RUNCVM_KERNEL_DEBUG=0", "-v", volume + ":/out",
+         "--env=RUNCVM_KERNEL_DEBUG=0", "-v", volume + ":/out", "--tmpfs=/scratch",
          "alpine", "sh", "-c", "env >/out/env; sleep 600", check=True)
 if not t.wait_for_exec(name, BOOT_TIMEOUT):
     t.check("Container/VM started", True, False)
@@ -44,6 +50,22 @@ r = ex("ls", "/.runcvm")
 t.check("root can list /.runcvm", True, r.returncode == 0, context=result(r))
 r = ex("touch", "/.runcvm/guest/x")
 t.check("/.runcvm/guest is read-only to root", True, "Read-only file system" in r.stdout, context=result(r))
+for path in ("/.runcvm/config", "/.runcvm/x", "/.runcvm/state/kernel.log", "/.runcvm/network/devices/default"):
+    r = ex("sh", "-c", "echo x >>" + path)
+    t.check("%s is read-only to root" % path, True, "Read-only file system" in r.stdout, context=result(r))
+r = ex("sh", "-c", "mount -o remount,rw /.runcvm && echo x >>/.runcvm/config")
+t.check("/.runcvm stays read-only after a remount in the VM", True, "Read-only file system" in r.stdout,
+        context=result(r))
+r = ex("sh", "-c", "echo x >/.runcvm/vm/x && cat /.runcvm/vm/x")
+t.check("/.runcvm/vm is writable to root", "x", r.stdout.strip(), context=result(r))
+r = ex("sh", "-c", "echo 0 >/.runcvm/exitcode && cat /.runcvm/vm/exitcode")
+t.check("/.runcvm/exitcode writes /.runcvm/vm/exitcode", "0", r.stdout.strip(), context=result(r))
+r = ex("sh", "-c", "echo '# x' >>/etc/fstab && grep -c /scratch /etc/fstab")
+t.check("RunCVM's /etc/fstab lists /scratch and is writable to root", "1", r.stdout.strip(), context=result(r))
+r = ex("cat", "/etc/fstab", user="1000")
+t.check("non-root can read RunCVM's /etc/fstab", 0, r.returncode, context=result(r))
+r = ex("true")
+t.check("docker exec works", 0, r.returncode, context=result(r))
 r = ex("test", "-e", "/opt/runcvm")
 t.check("/opt/runcvm is not visible in the VM", False, r.returncode == 0, context=result(r))
 

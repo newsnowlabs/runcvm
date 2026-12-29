@@ -87,7 +87,7 @@ t.cleanup_network(network)
 # container names behave the same on every host.
 DNS = ["--dns-search=.", "--dns-opt=ndots:1"]
 
-# A disk with the default layout 'subdirs' is mounted at /.runcvm/disks/0 (ext4), and /data is
+# A disk with the default layout 'subdirs' is mounted at /.runcvm/vm/disks/0 (ext4), and /data is
 # bind-mounted from it; RUNCVM_TMPFS adds a tmpfs at /scratch. All three are mounted from
 # /.runcvm/fstab, so would run the image's mount.ext4, mount.none and mount.tmpfs helpers.
 MOUNTS = ["--env=RUNCVM_DISKS=/disks/d,/data,ext4,16M",
