@@ -44,6 +44,9 @@ the runtime or the scripts.
   a system call list in `runcvm-scripts/seccomp/`, also run
   `sudo build-utils/make-seccomp-profile.sh` to rebuild `/opt/runcvm/scripts/seccomp/profile.json`
   and `engine-plus.json` from the copied lists.
+- `.github/shellcheck` runs ShellCheck, at error severity, on every shell script: those with a
+  sh or bash shebang, and those that start with a `# shellcheck shell=` directive. Run it after
+  changing a shell script. CI (`.github/workflows/shellcheck.yml`) fails on an error.
 - RunCVM needs KVM (`/dev/kvm`). CI (`.github/workflows/ci.yml`) runs
   the tests in real Container/VMs under KVM: GitHub's x86-64 runners provide nested KVM, and
   its AWS job runs the arm64 tests on an AWS metal host. The integration tests need a Docker daemon with the `runcvm`
