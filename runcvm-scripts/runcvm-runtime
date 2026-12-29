@@ -1389,8 +1389,9 @@ elif [ "$COMMAND" = "update" ]; then
     case "$1" in
       --resources|-r) RESOURCES="$2"; shift ;;
       --resources=*) RESOURCES="${1#*=}" ;;
-      --memory|--memory-swap|--memory-reservation|--kernel-memory|--kernel-memory-tcp|--cpu-*|--cpuset-*) shift ;;
+      # The forms with '=' first, as --cpu-* also matches e.g. --cpu-shares=512.
       --memory=*|--memory-swap=*|--memory-reservation=*|--kernel-memory=*|--kernel-memory-tcp=*|--cpu-*=*|--cpuset-*=*) ;;
+      --memory|--memory-swap|--memory-reservation|--kernel-memory|--kernel-memory-tcp|--cpu-*|--cpuset-*) shift ;;
       *) ARGS+=("$1") ;;
     esac
     shift
