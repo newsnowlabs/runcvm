@@ -3,7 +3,6 @@
 # whose first line is a sh or bash shebang, or whose first lines hold a '# shellcheck shell='
 # directive (as a file that is only sourced, e.g. tests/framework.sh, has).
 # Usage: .github/shellcheck [<shellcheck option> ...]
-set -o pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 files=()
