@@ -793,7 +793,7 @@ disk_parse() {
   DISK_SPEC[$id]="$spec"
   DISK_SRC[$id]="$src"
   DISK_SRC_FILE[$id]="$file"
-  # shellcheck disable=SC2034 # A column of the tables above, which nothing reads yet.
+  # shellcheck disable=SC2034 # A column of the tables above. No code reads it.
   DISK_SRC_PATH[$id]="$path"
   disk_src_key "$file"
   DISK_SRC_KEY[$id]="$REPLY"
@@ -837,7 +837,7 @@ mount_add() {
 
   MOUNT_PATH[$i]="$1"
   MOUNT_KIND[$i]="$2"
-  # shellcheck disable=SC2034 # A column of the tables above, which nothing reads yet.
+  # shellcheck disable=SC2034 # A column of the tables above. No code reads it.
   MOUNT_TYPE[$i]="$3"
   MOUNT_REF[$i]="$4"
 }
@@ -1350,7 +1350,7 @@ disk_add_device() {
 
 do_networks() {
   local id=0 ifpath if mac vhost
-  # shellcheck disable=SC2034 # Local, so that the variables load_network sets do not leak.
+  # shellcheck disable=SC2034 # Declared local, so that the variables load_network sets do not leak.
   local DOCKER_IF DOCKER_IF_MAC DOCKER_IF_MTU DOCKER_IF_IP DOCKER_IF_IP_NETPREFIX DOCKER_IF_IP_GW DOCKER_IF_VM_MAC
 
   HAS_IPV6=0

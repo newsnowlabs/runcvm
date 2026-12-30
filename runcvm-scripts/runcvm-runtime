@@ -84,7 +84,7 @@ enable_debug() {
 # that any other command, not being a function or builtin, fails the operation
 # (command_not_found_handle).
 HOST_PATH="$PATH"
-# shellcheck disable=SC2123 # Deliberate: see above.
+# shellcheck disable=SC2123 # PATH names no existing directory, on purpose (see above).
 PATH=/nonexistent
 
 busybox() {
@@ -457,7 +457,7 @@ apparmor_loaded_profile() {
   [ -r /sys/kernel/security/apparmor/profiles ] || return 0
   while IFS= read -r line; do
     name="${line% (*)}"
-    # shellcheck disable=SC2254 # $1 is a pattern.
+    # shellcheck disable=SC2254 # $1 is a glob pattern, so it stays unquoted.
     case "$name" in $1) echo -n "$name"; return 0 ;; esac
   done </sys/kernel/security/apparmor/profiles
 }
