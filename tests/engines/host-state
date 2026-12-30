@@ -1,10 +1,10 @@
 #!/bin/bash
 # Brings a test host to a known network state before tests run under an engine, checks it, and
 # records it. Kernel modules such as br_netfilter, and engines' firewall rules, change how the
-# host handles container traffic just by being present, and an engine does not undo what another
-# engine, or an earlier configuration, left. So before each engine's tests, CI normalises the host
-# and checks it against tests/engines/host-state.conf; tests/run checks (warning only) and records
-# the state at the start and end of each run.
+# host handles container traffic just by being present. An engine does not remove the state that
+# another engine, or another configuration, sets. So before each engine's tests, CI normalises
+# the host and checks it against tests/engines/host-state.conf; tests/run checks (warning only)
+# and records the state at the start and end of each run.
 #
 # Usage: host-state normalise ENGINE   (as root)
 #        host-state check ENGINE [--warn]

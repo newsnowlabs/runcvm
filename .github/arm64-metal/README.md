@@ -82,9 +82,10 @@ The tests run under each engine in turn, on the same host, as for `ci.yml`'s tes
   with `ci:podman:all` and without `ci:-podman`, or by hand with the `podman` input `all`.
 - Ubuntu's Podman alone: by hand with the `podman` input `system`.
 
-Before each engine's tests, `run-engines` brings the host to a known network state and checks
-it, with `tests/engines/host-state`, as `ci.yml`'s test jobs do. Under a Podman, `dockerd` stays
-stopped. If the check fails, that engine's tests do not run, and its results hold `not-run`.
+Before each engine's tests, `run-engines` brings the host to a known network state. It then
+checks the host with `tests/engines/host-state`. The `ci.yml` test jobs do the same. Under a
+Podman, `dockerd` stays stopped. If the check fails, the engine's tests do not run. The engine's
+results then hold `not-run`.
 
 `launch`'s setting `PODMAN` (`none`, `pr`, `system` or `all`) selects the Podman that the host
 installs. The results of each engine are in `results/<engine>`, and the job summary has a

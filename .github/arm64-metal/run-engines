@@ -110,8 +110,8 @@ do_run() {
       lost "${engines[@]:$i}"; return 3
     fi
     if [ -n "$podman_cmd" ]; then
-      # copy-images reads Docker's images, so dockerd must run, though the gate below stops it
-      # for an earlier Podman.
+      # copy-images reads Docker's images, so dockerd must run. For each Podman, the gate below
+      # stops dockerd, so a later Podman must start it again here.
       host sudo systemctl start docker
       host bash -s -- "$podman_cmd" <"$HERE/copy-images" ||
         echo "::warning::$e: copying some of Docker's images failed"
