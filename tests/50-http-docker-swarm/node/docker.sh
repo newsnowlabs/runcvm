@@ -181,10 +181,11 @@ if [ "$NodeState" = "inactive" ] || [ "$NodeState" = "pending" ]; then
       sleep 0.5
     done
 
-    for n in $(ls /swarm/nodes)
+    for f in /swarm/nodes/*
     do
-      IPs+="$(cat /swarm/nodes/$n),"
-      echo "$n: '$(cat /swarm/nodes/$n)'"
+      n=${f##*/}
+      IPs+="$(cat "$f"),"
+      echo "$n: '$(cat "$f")'"
     done
   
     IPs=$(echo $IPs | sed 's/,$//')

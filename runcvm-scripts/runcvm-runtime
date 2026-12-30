@@ -1,4 +1,5 @@
 #!/opt/runcvm/lib/ld /opt/runcvm/bin/bash
+# shellcheck shell=bash
 
 # REFERENCES
 
@@ -97,7 +98,7 @@ command_not_found_handle() {
 }
 
 log() {
-  debug && echo "$(busybox date '+%Y-%m-%d %H:%M:%S.%6N'): $$: $@" >>"$RUNCVM_DEBUG_DIR/runtime-$$.log"
+  debug && echo "$(busybox date '+%Y-%m-%d %H:%M:%S.%6N'): $$: $*" >>"$RUNCVM_DEBUG_DIR/runtime-$$.log"
 }
 
 # Reports error $1: on stderr, in the debug log, and in the runtime log file the caller requested.
@@ -126,7 +127,7 @@ report_error() {
 
 error() {
   report_error "$1"
-  exit -1
+  exit 255
 }
 
 # Prints path $1 in the image with each symbolic link resolved within the image's filesystem (below
@@ -493,7 +494,7 @@ set_config_env() {
 COMMAND_LINE=("$@")
 
 if debug; then
-  log "Command line: $0 ${COMMAND_LINE[@]@Q}"
+  log "Command line: $0 ${COMMAND_LINE[*]@Q}"
 fi
 
 while true
@@ -553,7 +554,7 @@ if [ "$COMMAND" = "create" ]; then
   fi
 
   if debug; then
-    log "Command line: $0 ${COMMAND_LINE[@]@Q}"
+    log "Command line: $0 ${COMMAND_LINE[*]@Q}"
     log "Command: create bundle=$BUNDLE id=$ID root=$ROOT"
     
     # Save formatted config.json
@@ -1308,7 +1309,7 @@ elif [ "$COMMAND" = "exec" ]; then
   fi
 
   if debug; then
-    log "Command line: $0 ${COMMAND_LINE[@]@Q}"
+    log "Command line: $0 ${COMMAND_LINE[*]@Q}"
     log "Command: exec process=$PROCESS"
     
     # Save formatted process.json

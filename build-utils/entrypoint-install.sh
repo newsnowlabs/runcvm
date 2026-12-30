@@ -17,7 +17,7 @@ if ! mountpoint $MNT >/dev/null 2>&1; then
   cat <<_EOE_ >&2
 ERROR: Host bind-mount not specified, see below for correct usage.
 
-Usage: docker run --rm -v /opt/runcvm:$MNT $REPO[:<tag>] [--quiet] [--sleep]
+Usage: docker run --rm -v /opt/runcvm:$MNT ${REPO}[:<tag>] [--quiet] [--sleep]
 
  - Copies the RunCVM package to the host at /opt/runcvm
    (installation elsewhere is currently unsupported)
