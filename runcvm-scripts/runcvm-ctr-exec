@@ -40,7 +40,7 @@ shift $(($5 + 5))
 # $3 <cwd>
 # $(4...) <command> <args>
 
-IFS=':' read -r uid gid additionalGids <<< "$uidgid"
+IFS=':' read -r uid _gid _additionalGids <<< "$uidgid"
 args=("$@")
 
 if [ ${#args[@]} -gt 0 ]; then

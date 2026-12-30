@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034 # Other scripts source this file, and use its variables.
 
 RUNCVM_GUEST=${RUNCVM_GUEST:-/.runcvm/guest}
 RUNCVM_PATH=$RUNCVM_GUEST/usr/sbin:$RUNCVM_GUEST/usr/bin:$RUNCVM_GUEST/sbin:$RUNCVM_GUEST/bin:$RUNCVM_GUEST/usr/lib/qemu
@@ -168,7 +169,7 @@ load_network6() {
   # interfaces that turn out to have no IPv6, and callers rely on
   # DOCKER_IF6_* being genuinely empty (not left over from a previous
   # interface) when this returns 1.
-  DOCKER_IF6= DOCKER_IF6_IP= DOCKER_IF6_IP_NETPREFIX= DOCKER_IF6_IP_GW=
+  DOCKER_IF6='' DOCKER_IF6_IP='' DOCKER_IF6_IP_NETPREFIX='' DOCKER_IF6_IP_GW=''
   [ -d /.runcvm/network/devices6 ] && [ -s /.runcvm/network/devices6/$if ] || return 1
   read -r DOCKER_IF6 DOCKER_IF6_IP DOCKER_IF6_IP_NETPREFIX DOCKER_IF6_IP_GW </.runcvm/network/devices6/$if
   return 0

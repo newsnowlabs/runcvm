@@ -51,7 +51,6 @@ check_nodes() {
 # Run routine cleanup of any preexisting containers, volumes, networks, and images
 cleanup
 
-h=$(hostname)
 
 if [ -n "$REGISTRY_MIRROR" ]; then
   log "REGISTRY_MIRROR '$REGISTRY_MIRROR' detected."
