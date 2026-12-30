@@ -56,7 +56,7 @@ while true; do dockerd "${DOCKER_OPTS[@]}" >>/var/log/dockerd.log 2>&1; done &
 for i in $(seq 1 10 | sort -nr)
 do
   log "Waiting for dockerd to start (#$i) ..."
-  docker ps >/dev/null 2>1 && break
+  docker ps >/dev/null 2>&1 && break
   [ $i -eq 1 ] && exit 1
   sleep 0.5
 done
