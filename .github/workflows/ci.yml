@@ -15,6 +15,11 @@
 #   a draft) passed them: see the engines job.
 # - Every job installs a pinned Docker Engine: the version in the pr set of
 #   tests/engines/docker/versions, from Docker's apt repository (tests/engines/docker/install).
+# - Before its tests run under an engine, each test job and the AWS job (before each engine)
+#   bring the host to a known network state and check it (tests/engines/host-state): they remove
+#   every engine's firewall rules, unload br_netfilter, and start dockerd for a Docker or leave it
+#   stopped for a Podman; a host that then differs from tests/engines/host-state.conf (e.g. in
+#   whether br_netfilter is loaded) fails the job, and its tests do not run.
 # - A pull request's run, by default, runs the core tier:
 #   - on amd64, in the GH test jobs, under that Docker and under the static Podman build in the pr
 #     set of tests/engines/podman/static-versions (rootful, tests/run --engine podman);
@@ -495,6 +500,17 @@ jobs:
           docker run --rm --runtime=runcvm --env=RUNCVM_QEMU_ACCEL=kvm alpine \
             sh -c 'dmesg | grep -iE "hypervisor detected" | head -1; echo vcpus: $(nproc)'
 
+      - name: Bring the host to a known network state
+        env:
+          ENGINE: ${{ startsWith(matrix.engine, 'docker') && 'docker' || 'podman' }}
+        run: |
+          # tests/engines/host-state: remove every engine's firewall rules, unload br_netfilter,
+          # and start dockerd for a Docker (dockerd stays stopped for a Podman); then check the
+          # host against tests/engines/host-state.conf, and fail the job if it differs.
+          sudo tests/engines/host-state normalise "$ENGINE"
+          tests/engines/host-state check "$ENGINE"
+          tests/engines/host-state record | jq .
+
       - name: Integration tests (${{ matrix.tests }}, ${{ matrix.engine }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
         env:
           # tests/run's engine: docker for each Docker, or podman for the runner's Podman and for
@@ -625,6 +641,13 @@ jobs:
         run: |
           sudo REPO=newsnowlabs/runcvm:ci ./runcvm-scripts/runcvm-install-runtime.sh </dev/null
           docker info --format '{{.Runtimes.runcvm.Path}}'
+
+      - name: Bring the host to a known network state
+        run: |
+          # As in the x86-64 test job.
+          sudo tests/engines/host-state normalise docker
+          tests/engines/host-state check docker
+          tests/engines/host-state record | jq .
 
       - name: Integration tests under KVM (${{ env.TESTS }})
         if: steps.facts.outputs.kvm == 'true'
