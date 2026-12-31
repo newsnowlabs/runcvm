@@ -5,7 +5,14 @@
   MTU, and large packets pass between VMs.
 - VMs on a custom network reach each other by name (Docker's DNS), and a
   server sees a client VM's own address.
-- A port published with -p is reachable from the host.
+- A port published with -p is reachable from the host's loopback address.
+  It is reachable as a plain container's published port is, by each other
+  path: from the host's own address; from a container on the same network,
+  and from one on another network, through the host's address; and, on an
+  IPv6-enabled network, from a container through the network's IPv6 gateway
+  address. Which of these paths work depends on the engine, its version and
+  Docker's "userland-proxy" setting; where a plain container's published
+  port is not reachable by a path, that check is skipped rather than failed.
 - On the default bridge network, a VM has an address and reaches the
   gateway.
 - On each network, a VM reaches an address off its network through its
@@ -41,8 +48,10 @@ them deliberately.
 """
 
 import os
+import random
 import socket
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import framework as t  # noqa: E402
@@ -157,18 +166,12 @@ def internet(label, name, *net_opts):
 
 def case_custom_network():
     server, client = t.parallel(lambda args: start(*args), [
-        ("server", "--network", network, "-p", "127.0.0.1::80", "alpine", "sh", "-c", SERVER),
+        ("server", "--network", network, "alpine", "sh", "-c", SERVER),
         ("client", "--network", network, "alpine", "sleep", "600"),
     ], jobs=2)
     if not (server and client):
         return [("custom network: both Container/VMs started", True, False)]
     client_ip = ex(client, "sh", "-c", "ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1")
-    port = t.docker("port", server, "80/tcp").stdout.strip().rsplit(":", 1)[-1]
-    try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as s:
-            published = s.recv(100).decode().strip()
-    except (OSError, ValueError) as e:
-        published = "error: %s" % e
     return [
         ("custom network: server VM MTU", "9000", ex(server, "cat", "/sys/class/net/eth0/mtu")),
         ("custom network: client VM MTU", "9000", ex(client, "cat", "/sys/class/net/eth0/mtu")),
@@ -179,7 +182,6 @@ def case_custom_network():
          lambda: "client address %r; server's connection log:\n%s" % (client_ip, ex(server, "cat", "/tmp/conns"))),
         ("custom network: 8900-byte ping between VMs", True,
          *pinged(client, "-c", "2", "-s", "8900", "-W", "5", server)),
-        ("custom network: published port reachable from the host", "hello", published),
     ] + off_network("custom network", client, "bridge") + internet("custom network", client, "--network", network)
 
 
@@ -249,7 +251,122 @@ def case_dns_public():
     return [(desc, True, ok(name, "nslookup", PUBLIC_NAME))]
 
 
-CASES = [case_custom_network, case_default_bridge, case_dns_local, case_dns_public]
+def host_address():
+    """The host's own address on its default route, or "". Connecting a UDP socket sends nothing."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def published_port(name):
+    """The host port that the container's port 80 is published on, for IPv4."""
+    r = t.docker("port", name, "80/tcp")
+    return next((line.rsplit(":", 1)[-1] for line in r.stdout.split() if "." in line), "")
+
+
+def fetch_from_host(addr, port):
+    """'hello' if the server answers at addr:port from the host, or the error."""
+    try:
+        with socket.create_connection((addr, int(port)), timeout=10) as s:
+            return s.recv(100).decode().strip()
+    except (OSError, ValueError) as e:
+        return "error: %s" % e
+
+
+def fetch_from(client, addr, port):
+    """'hello' if the server answers at addr:port from inside the container 'client', or its output."""
+    r = t.docker("exec", client, "nc", "-w", "10", addr, str(port))
+    return (r.stdout or "").strip() or "exit status %d" % r.returncode
+
+
+def retried(fetch, *args):
+    """A fetch's result, retried twice: the server answers one connection at a time, and between
+    two connections nothing listens."""
+    got = fetch(*args)
+    for _ in range(2):
+        if got == "hello":
+            break
+        time.sleep(1)
+        got = fetch(*args)
+    return got
+
+
+def published_network(ipv6):
+    """A network for case_published_ports, IPv6-enabled if asked, with a plain container on it
+    serving on a published port: (network, the container's name), or None if either fails."""
+    net = t.unique("pub-net6" if ipv6 else "pub-net")
+    opts = ["--ipv6", "--subnet", "fd00:%04x:%04x::/64" % (random.getrandbits(16), random.getrandbits(16))] if ipv6 else []
+    if t.docker("network", "create", *t.labels(), *opts, net).returncode != 0:
+        return None
+    t.cleanup_network(net)
+    twin = t.unique("pub-twin6" if ipv6 else "pub-twin")
+    t.cleanup_container(twin)
+    r = t.docker("run", "-d", "--name", twin, *t.labels(), "--network", net, "-p", "80", "alpine", "sh", "-c", SERVER)
+    if r.returncode != 0 or not t.wait_for_exec(twin, BOOT_TIMEOUT):
+        return None
+    return net, twin
+
+
+def case_published_ports():
+    """A port published by a Container/VM is reachable by each path that a plain container's
+    published port is: on an IPv6-enabled network where a plain container can run on one, and
+    otherwise on an IPv4-only network."""
+    label = "published port"
+    found = published_network(True)
+    ipv6 = found is not None
+    found = found or published_network(False)
+    if not found:
+        return [("%s: plain container serving on a published port started" % label, True, False)]
+    net, twin = found
+    gateway6 = ""
+    if ipv6:
+        r = t.docker("network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", net)
+        gateway6 = next((g for g in r.stdout.split() if ":" in g), "")
+
+    vm = start("pub-vm", "--network", net, "-p", "80", "alpine", "sh", "-c", SERVER)
+    if not vm:
+        return [("%s: server Container/VM started" % label, True, False)]
+    plain = {"twin": twin}
+    for role, opts in (("same", ["--network", net]), ("other", [])):
+        plain[role] = t.unique("pub-" + role)
+        t.cleanup_container(plain[role])
+        r = t.docker("run", "-d", "--name", plain[role], *t.labels(), *opts, "alpine", "sleep", "600")
+        if r.returncode != 0 or not t.wait_for_exec(plain[role], BOOT_TIMEOUT):
+            return [("%s: plain container (%s) started" % (label, role), True, False)]
+
+    vm_port, twin_port = published_port(vm), published_port(plain["twin"])
+    host = host_address()
+    results = [("%s: reachable from the host's loopback address" % label, "hello",
+                retried(fetch_from_host, "127.0.0.1", vm_port))]
+    paths = []
+    if host:
+        paths += [
+            ("from the host's address", fetch_from_host, None, host),
+            ("from a container on the same network, through the host's address", fetch_from, plain["same"], host),
+            ("from a container on another network, through the host's address", fetch_from, plain["other"], host),
+        ]
+    else:
+        results.append(("%s: paths through the host's address" % label, SKIP, "the host has no default route"))
+    if gateway6:
+        paths.append(("from a container on the same network, through its IPv6 gateway address",
+                      fetch_from, plain["same"], gateway6))
+    else:
+        results.append(("%s: path through the network's IPv6 gateway address" % label, SKIP,
+                        "no plain container can run on an IPv6-enabled network here"))
+    for desc, fetch, client, addr in paths:
+        args = (addr,) if client is None else (client, addr)
+        desc = "%s: reachable %s" % (label, desc)
+        if retried(fetch, *args, twin_port) != "hello":
+            results.append((desc, SKIP, "a plain container's published port is not reachable this way either"))
+        else:
+            results.append((desc, "hello", retried(fetch, *args, vm_port)))
+    return results
+
+
+CASES = [case_custom_network, case_published_ports, case_default_bridge, case_dns_local, case_dns_public]
 
 # A result may have a fourth item: context for t.check, logged if the check fails.
 for results in t.parallel(lambda f: f(), CASES):

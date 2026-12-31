@@ -254,6 +254,12 @@ RunCVM's CI runs the integration tests with KVM on hosts running Ubuntu 24.04 LT
 - The newest release of each earlier major version from 26, on x86-64: a small set of tests (networking, DNS, `docker exec` and lifecycle) on each pull request, and the core tier nightly. The label `ci:docker:all` runs the pull request's whole tier under each.
 - Ubuntu's `docker.io` package, on x86-64: the core tier nightly, and the pull request's whole tier with the label `ci:docker:all`.
 
+CI sets `"userland-proxy": false` in `/etc/docker/daemon.json` for these tests. CI also runs tests with `"userland-proxy": true`, the default of Docker:
+
+- The newest release, on x86-64: the core tier, on each pull request and nightly.
+- The newest release, on arm64: the small set of tests on each pull request, and the core tier nightly.
+- Each other Docker that a run tests, on x86-64: the small set of tests.
+
 Kernel modules such as `br_netfilter`, and the firewall rules of an engine, change how the host handles container traffic. Before the tests run under an engine, CI removes the firewall rules of all engines. CI then unloads `br_netfilter` and starts the engine. CI compares the host with [`tests/engines/host-state.conf`](tests/engines/host-state.conf). If the host differs from that file, CI does not run the tests under that engine. The job then fails.
 
 The hosts:

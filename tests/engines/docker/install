@@ -1,11 +1,15 @@
 #!/bin/bash
 # Installs Docker Engine for the integration tests, on Ubuntu, replacing any Docker or Moby
-# packages already installed, and starts it.
+# packages already installed, and starts it with the "userland-proxy" setting given (default
+# off: see userland-proxy).
 #
 # Usage:
-#   install <version>          Docker <version> (e.g. 28.5.2) from Docker's apt repository
-#   install ubuntu             Ubuntu's docker.io package, with its buildx and compose
-#   install --pr               the Docker in the pr set of the versions file
+#   install <version> [--userland-proxy on|off]
+#                              Docker <version> (e.g. 28.5.2) from Docker's apt repository
+#   install ubuntu [--userland-proxy on|off]
+#                              Ubuntu's docker.io package, with its buildx and compose
+#   install --pr [--userland-proxy on|off]
+#                              the Docker in the pr set of the versions file
 #   install --list [--set S]   print the Docker versions in the versions file (in set S), one per
 #                              line
 #
@@ -49,8 +53,18 @@ case "$1" in
     exit 2
     ;;
   --pr) version=$(list pr | sed -n 1p) ;;
-  ''|-*) echo "install: usage: install <version>|ubuntu|--pr|--list [--set <set>]" >&2; exit 2 ;;
+  ''|-*) echo "install: usage: install <version>|ubuntu|--pr [--userland-proxy on|off], or --list [--set <set>]" >&2; exit 2 ;;
   *) version=$1 ;;
+esac
+proxy=off
+case "$2" in
+  '') ;;
+  --userland-proxy) proxy=$3 ;;
+  *) echo "install: unknown option: $2" >&2; exit 2 ;;
+esac
+case "$proxy" in
+  on|off) ;;
+  *) echo "install: --userland-proxy takes on or off" >&2; exit 2 ;;
 esac
 
 [ "$(id -u)" = 0 ] || { echo "install: must run as root" >&2; exit 1; }
@@ -93,6 +107,8 @@ else
   apt-get install -y -qq --allow-downgrades "${packages[@]}"
 fi
 
+# Before dockerd's restart, which reads the setting.
+"$DIR/userland-proxy" "$proxy"
 systemctl enable --now docker
 systemctl restart docker
 docker version --format 'Docker: client {{.Client.Version}}, server {{.Server.Version}}'
