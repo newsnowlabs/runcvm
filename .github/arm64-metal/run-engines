@@ -94,7 +94,7 @@ lost() {
 }
 
 do_run() {
-  local engines=("$@") i e run_env engine_opt podman_cmd status=0 rc
+  local engines=("$@") i e run_env engine_opt podman_cmd kind status=0 rc
   for i in "${!engines[@]}"; do
     e=${engines[$i]}
     [ -e "$RESULTS/$e/fetched" ] && continue
@@ -110,8 +110,30 @@ do_run() {
       lost "${engines[@]:$i}"; return 3
     fi
     if [ -n "$podman_cmd" ]; then
+      # copy-images reads Docker's images, so dockerd must run. For each Podman, the gate below
+      # stops dockerd, so a later Podman must start it again here.
+      host sudo systemctl start docker
       host bash -s -- "$podman_cmd" <"$HERE/copy-images" ||
         echo "::warning::$e: copying some of Docker's images failed"
+    fi
+    # The gate: bring the host to a known state for this engine, check it, and record it. If the
+    # check fails, the engine's tests do not run.
+    kind=docker; [ -n "$podman_cmd" ] && kind=podman
+    if ! host $run_env bash -s -- "$kind" <<'GATE'
+cd "$HOME/runcvm" && sudo tests/engines/host-state normalise "$1" &&
+  tests/engines/host-state check "$1" && tests/engines/host-state record
+GATE
+    then
+      if ! up; then
+        echo "::error::The host stopped answering SSH before the $e tests"
+        lost "${engines[@]:$i}"; return 3
+      fi
+      echo "::error::$e: the host is not in the expected state; its tests did not run"
+      mkdir -p "$RESULTS/$e"
+      echo "not run: the host was not in the expected state (tests/engines/host-state)" >"$RESULTS/$e/not-run"
+      touch "$RESULTS/$e/fetched"
+      status=1
+      continue
     fi
     # TESTS holds several arguments, so it is split into words.
     # shellcheck disable=SC2086

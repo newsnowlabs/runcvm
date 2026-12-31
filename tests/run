@@ -33,6 +33,12 @@ results.tap, junit.xml, results.json and summary.txt record the version of the
 RunCVM package installed at /opt/runcvm, from its VERSION file ('unknown'
 without one, 'not installed' without a package).
 
+Unless --mock or --no-preflight is given, the run checks the host's network state
+(kernel modules such as br_netfilter, and the engines' firewall rules) against
+tests/engines/host-state.conf, and prints any difference as a warning; results.json
+records the state at the start and end of the run ("host_state"). CI brings the
+host to that state (tests/engines/host-state normalise) before tests/run starts.
+
 The tests run from a source checkout, or from the installed package's copy in
 /opt/runcvm/tests, which matches the package: /opt/runcvm/tests/run.
 
@@ -254,6 +260,29 @@ def warn(msg):
 PACKAGE_DIR = "/opt/runcvm"
 
 
+def host_state(tests_dir, *args):
+    """Runs tests/engines/host-state with args; returns (exit code, stdout, stderr), or None if it
+    cannot run."""
+    path = os.path.join(tests_dir, "engines", "host-state")
+    try:
+        r = subprocess.run([path] + list(args), stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.returncode, r.stdout, r.stderr
+
+
+def host_state_record(tests_dir):
+    """The host's network state, as tests/engines/host-state record gives it, or None."""
+    r = host_state(tests_dir, "record")
+    if not r or r[0] != 0:
+        return None
+    try:
+        return json.loads(r[1])
+    except ValueError:
+        return None
+
+
 def package_version():
     """The RunCVM package installed at /opt/runcvm, as its VERSION file gives it (e.g.
     'v1.8.0 (2211e3e)'); 'unknown' for a package without one; 'not installed' where there is none."""
@@ -279,6 +308,8 @@ class Environment:
         self.vm_env = list(vm_env)
         self.vm_cpus = vm_cpus
         self.vm_memory = vm_memory
+        # The host's network state at the start and end of the run (tests/engines/host-state)
+        self.host_state = {"start": None, "end": None}
         self.pull = pull
         self.mock = mock
         self.accel = accel
@@ -644,7 +675,7 @@ def write_json(path, results, env, tier, status_code, running):
         "run_id": env.run_id, "engine": env.engine, "engine_version": env.engine_version,
         "runtime": env.runtime, "package": env.package, "mock": env.mock, "accel": env.accel,
         "tcg_cases": env.tcg_cases, "pull": env.pull, "vm_env": env.vm_env, "vm_cpus": env.vm_cpus,
-        "vm_memory": env.vm_memory, "tier": tier,
+        "vm_memory": env.vm_memory, "tier": tier, "host_state": env.host_state,
         "complete": status_code is not None, "running": running, "status": status_code,
         "tests": [{
             "name": r.test.name, "tier": r.test.tier, "requires": r.test.requires,
@@ -856,6 +887,12 @@ def main(argv):
                       vm_memory=args.vm_memory, engine=args.engine)
     if not args.no_preflight:
         env.preflight()
+    # The host's network state: checked against tests/engines/host-state.conf (a difference is
+    # a warning here; CI fails on it before tests/run starts), and recorded with the results.
+    host_check = None
+    if not args.no_preflight and not args.mock:
+        host_check = host_state(tests_dir, "check", args.engine, "--warn")
+        env.host_state["start"] = host_state_record(tests_dir)
 
     # Absolute, as each test runs in its own directory and writes to it (e.g. its params).
     results_dir = os.path.abspath(args.results or os.path.join(os.environ.get("TMPDIR", "/tmp"), "runcvm-tests", run_id))
@@ -878,6 +915,9 @@ def main(argv):
     say("  pull:     %s" % ("images refreshed" if env.pull else "host's copies used (--pull to refresh)"))
     say("  vm env:   %s" % (" ".join(env.vm_env) or "(none)"))
     say("  vm size:  cpus %s, memory %s" % (env.vm_cpus or "(RunCVM default)", env.vm_memory or "(RunCVM default)"))
+    if host_check:
+        lines = [l for l in (host_check[1] + host_check[2]).splitlines() if l.strip()]
+        say("  host:     %s" % ("\n            ".join(l.replace("host-state: ", "") for l in lines) or "?"))
     say("  tier:     %s" % args.tier)
     say("  tests:    %s" % " ".join(t.name for t in selected))
     say("  results:  %s" % results_dir)
@@ -924,6 +964,8 @@ def main(argv):
 
     # The final results must be written whole, so further SIGINT and SIGTERM wait until they are.
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    if env.host_state["start"] is not None:
+        env.host_state["end"] = host_state_record(tests_dir)
     failed = any(r.status in ("fail", "timeout") for r in results)
     status_code = stopped or (1 if failed else 0)
     summary = write_results(results_dir, logs_dir, results, env, args, selected, status_code)
