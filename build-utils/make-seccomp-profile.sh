@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC3043 # 'local': dash and busybox ash support it.
 
 # Usage: make-seccomp-profile.sh [<package>]
 #

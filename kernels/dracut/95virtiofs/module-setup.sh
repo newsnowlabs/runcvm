@@ -1,4 +1,5 @@
 #!/usr/bin/bash
+# shellcheck disable=SC2154 # dracut sets hostonly, mount_needs, host_fs_types and moddir.
 
 # called by dracut
 check() {

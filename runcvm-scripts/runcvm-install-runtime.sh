@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC3043 # 'local': dash and busybox ash support it.
 
 # Installs RunCVM from the image $REPO (default newsnowlabs/runcvm, i.e. the latest release):
 # - with --pull, pulls the image first, so that a tag that moves (e.g. latest) installs its

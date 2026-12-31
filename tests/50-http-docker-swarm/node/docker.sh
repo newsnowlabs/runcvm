@@ -30,7 +30,6 @@ ulimit -u unlimited
 
 modprobe ip_vs
 
-h=$(hostname)
 
 log "Checking network ..."
 read -r DOCKER_IF DOCKER_IF_GW \
@@ -47,7 +46,7 @@ DOCKER_OPTS+=(--add-runtime runcvm=/opt/runcvm/scripts/runcvm-runtime)
 
 if [ -n "$REGISTRY_MIRROR" ]; then
   # Replace localhost with custom network gateway, if desired to reach registry running on host network
-  DOCKER_OPTS+=(--registry-mirror=$(sed "s|/localhost\b|/$DOCKER_IF_GW|" <<< $REGISTRY_MIRROR))
+  DOCKER_OPTS+=("--registry-mirror=$(sed "s|/localhost\b|/$DOCKER_IF_GW|" <<< "$REGISTRY_MIRROR")")
 fi
 
 log "Launching 'dockerd ${DOCKER_OPTS[*]}' ..."

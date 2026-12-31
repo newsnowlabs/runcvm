@@ -1,4 +1,5 @@
 #!/usr/bin/sh
+# shellcheck disable=SC3043 # 'local': dash and busybox ash support it.
 
 type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
 
@@ -42,7 +43,7 @@ mount_root() {
        # the root filesystem,
        # remount it with the proper options
        rootopts="defaults"
-       while read dev mp fs opts rest || [ -n "$dev" ]; do
+       while read dev mp _fs opts rest || [ -n "$dev" ]; do
            # skip comments
            [ "${dev%%#*}" != "$dev" ] && continue
 
@@ -69,7 +70,7 @@ vinfo
    [ -f "$NEWROOT"/.autofsck ] && rm -f -- "$NEWROOT"/.autofsck 2>/dev/null
 }
 
-if [ -n "$root" -a -z "${root%%virtiofs:*}" ]; then
+if [ -n "$root" ] && [ -z "${root%%virtiofs:*}" ]; then
    mount_root
 fi
 :

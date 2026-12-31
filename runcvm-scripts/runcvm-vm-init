@@ -348,8 +348,10 @@ fi
 # address. Interfaces with a captured IPv6 address are selectively
 # re-enabled, by their real (post-rename) name, below.
 # https://bugzilla.redhat.com/show_bug.cgi?id=501934
-for i in default $(ls /sys/class/net/ | grep -v '^lo$')
+for i in default /sys/class/net/*
 do
+  i=${i##*/}
+  [ "$i" = lo ] && continue
   sysctl -q -w -e net.ipv6.conf.$i.disable_ipv6=1 net.ipv6.conf.$i.autoconf=0 net.ipv6.conf.$i.accept_ra=0 || true
 done
 
@@ -415,7 +417,7 @@ do
 done
 
 # Read and install any supplementary routes.
-while read -r DOCKER_RT_NET DOCKER_RT_GW DOCKER_RT_DEV DOCKER_RT_PREFSRC
+while read -r DOCKER_RT_NET DOCKER_RT_GW DOCKER_RT_DEV _DOCKER_RT_PREFSRC
 do
   [ -n "$DOCKER_RT_NET" ] && [ -n "$DOCKER_RT_GW" ] && [ -n "$DOCKER_RT_DEV" ] && \
     ip route add "$DOCKER_RT_NET" via "$DOCKER_RT_GW" dev "$DOCKER_RT_DEV" || true
