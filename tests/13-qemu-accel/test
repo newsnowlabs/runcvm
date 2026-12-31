@@ -37,6 +37,7 @@ nodes() { echo "${NAMES[@]}"; }
 # output. (Not --rm, so that the logs of a Container/VM that exits early can be inspected.)
 launch() {
   local name="$1"; shift
+  # shellcheck disable=SC2046 # labels prints words to split
   docker run -d $(labels) --runtime=$RUNTIME --env=RUNCVM_QEMU_DEBUG=1 ${KERNEL_DEBUG:+--env=RUNCVM_KERNEL_DEBUG=1} \
     "$@" --name "$name" --hostname "$name" $IMAGE sh -c 'while true; do sleep 1; done' 2>&1
 }

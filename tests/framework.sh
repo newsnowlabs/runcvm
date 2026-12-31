@@ -21,21 +21,25 @@ _cleanup() {
 
   if [ "$(nodes)" != "" ]; then
     log -n "Cleaning up nodes ... "
+    # shellcheck disable=SC2046 # nodes prints words to split
     docker rm -f $(nodes) 2>&1
   fi
 
   if [ "$(volumes)" != "" ]; then
     log -n "Cleaning up volumes ... "
+    # shellcheck disable=SC2046 # volumes prints words to split
     docker volume rm -f $(volumes) 2>&1
   fi
 
   if [ "$(images)" != "" ] && [ "$NO_CLEAN_IMAGE" != "1" ]; then
     log -n "Cleaning up temporary images ... "
+    # shellcheck disable=SC2046 # images prints words to split
     docker rmi $(images) 2>&1
   fi
 
   if [ "$(networks)" != "" ]; then
     log -n "Cleaning up networks ... "
+    # shellcheck disable=SC2046 # networks prints words to split
     docker network rm $(networks) 2>&1
   fi
 }
@@ -297,6 +301,7 @@ wait_for_exec() {
 # volume_create NAME
 # Create a labelled Docker volume (e.g. for a workload to write results to).
 volume_create() {
+  # shellcheck disable=SC2046 # labels prints words to split
   docker volume create $(labels) "$1" >/dev/null
 }
 
@@ -304,6 +309,7 @@ volume_create() {
 # Print a file from VOLUME, read using a standard (runc) helper container, so
 # that the runtime under test is not also the observer.
 volume_read() {
+  # shellcheck disable=SC2046 # labels prints words to split
   docker run --rm --runtime=runc --network=none $(labels) -v "$1:/v:ro" alpine cat "/v/$2"
 }
 

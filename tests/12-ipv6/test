@@ -30,11 +30,13 @@ vm_net() {
 # --------------
 
 log -n "Creating dual-stack network '$NETWORK' (subnet $SUBNET6) ..."
+# shellcheck disable=SC2046 # labels prints words to split
 if ! docker network create $(labels) --ipv6 --subnet="$SUBNET6" "$NETWORK"; then
   skip "could not create an IPv6-enabled Docker network - is dockerd configured for IPv6?"
 fi
 
 log -n "Creating plain (IPv4-only) network '$NETWORK2' ..."
+# shellcheck disable=SC2046 # labels prints words to split
 docker network create $(labels) "$NETWORK2"
 
 # Launch two RunCVM containers on the dual-stack network. '--dns-search=.' gives them no DNS
@@ -42,6 +44,7 @@ docker network create $(labels) "$NETWORK2"
 # the host's resolv.conf holds, so that name lookups between them behave the same on every host.
 for n in a b; do
   log -n "Launching RunCVM container '$NODE-$n' ..."
+  # shellcheck disable=SC2046 # labels and vm_opts print words to split
   docker run -d --rm $(labels) $(vm_opts) --runtime=$RUNTIME --network=$NETWORK --dns-search=. --dns-opt=ndots:1 --name=$NODE-$n --hostname=$NODE-$n $IMAGE \
     sh -c 'while true; do sleep 1; done'
 done
@@ -50,6 +53,7 @@ done
 # 'docker start' boots: runcvm-vm-init configures interfaces that do not hold
 # the default route, as well as the one that does.
 log -n "Creating multi-interface container '$NODE-multi' ..."
+# shellcheck disable=SC2046 # labels and vm_opts print words to split
 docker create $(labels) $(vm_opts) --runtime=$RUNTIME --name=$NODE-multi --hostname=$NODE-multi --network=$NETWORK $IMAGE \
   sh -c 'while true; do sleep 1; done' >/dev/null
 docker network connect "$NETWORK2" $NODE-multi

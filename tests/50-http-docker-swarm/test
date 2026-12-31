@@ -23,7 +23,7 @@ NO_CLEAN_IMAGE=${NO_CLEAN_IMAGE:-0}
 
 # OVERRIDE FRAMEWORK FUNCTIONS
 nodes() { seq 1 $NODES | sed "s/^/$NODE/"; }
-volumes() { echo $SWARM $(nodes); }
+volumes() { echo "$SWARM"; nodes; }
 networks() { echo $NETWORK; }
 images() { echo $IMAGE; }
 
@@ -61,18 +61,22 @@ fi
 
 log "Build image ..."
 IIDFILE=$(mktemp)
+# shellcheck disable=SC2046 # labels prints words to split
 docker build $(labels) --iidfile "$IIDFILE" -f node/Dockerfile node/ || { rm -f "$IIDFILE"; exit 1; }
 IMAGE=$(cat "$IIDFILE")
 rm -f "$IIDFILE"
 
 if [ -n "$MTU" ] && [ "$MTU" -gt 0 ]; then
   log "Creating network '$NETWORK' with MTU $MTU ..."
+  # shellcheck disable=SC2046 # labels prints words to split
   docker network create $(labels) --opt com.docker.network.driver.mtu=$MTU --scope=local $NETWORK
 else
   log "Creating network '$NETWORK' with default (unspecified) MTU ..."
+  # shellcheck disable=SC2046 # labels prints words to split
   docker network create $(labels) --scope=local $NETWORK
 fi
 
+# shellcheck disable=SC2046 # labels prints words to split
 docker volume create $(labels) $SWARM >/dev/null
 
 log "Launching $NODES x RunCVM nodes with image $IMAGE ..."
@@ -96,6 +100,7 @@ do
   # follows that default, so that Docker takes its values. RUNCVM_VIRTIOFSD_CACHE=none follows
   # vm_opts, overriding any cache policy the runner gives, so that each node sees at once the
   # files the others write to the shared swarm volume.
+  # shellcheck disable=SC2046 # labels and vm_opts print words to split
   docker run \
     -d \
     $(labels) \

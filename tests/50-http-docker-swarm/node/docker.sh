@@ -33,15 +33,15 @@ modprobe ip_vs
 
 log "Checking network ..."
 read -r DOCKER_IF DOCKER_IF_GW \
-  <<< $(ip -json route show | jq -j '.[] | select(.dst == "default") | .dev, " ", .gateway')
+  <<< "$(ip -json route show | jq -j '.[] | select(.dst == "default") | .dev, " ", .gateway')"
 
 read -r DOCKER_IF_IP DOCKER_IF_MTU <<< \
-  $(ip -json addr show eth0 | jq -j '.[0] | .addr_info[0].local, " ", .mtu')
+  "$(ip -json addr show eth0 | jq -j '.[0] | .addr_info[0].local, " ", .mtu')"
 
 log "- DOCKER_IF=$DOCKER_IF DOCKER_IF_IP=$DOCKER_IF_IP DOCKER_IF_GW=$DOCKER_IF_GW DOCKER_IF_MTU=$DOCKER_IF_MTU"
 
 # Start dockerd and keep it running
-DOCKER_OPTS=(--mtu=$DOCKER_IF_MTU)
+DOCKER_OPTS=("--mtu=$DOCKER_IF_MTU")
 DOCKER_OPTS+=(--add-runtime runcvm=/opt/runcvm/scripts/runcvm-runtime)
 
 if [ -n "$REGISTRY_MIRROR" ]; then
@@ -175,7 +175,7 @@ if [ "$NodeState" = "inactive" ] || [ "$NodeState" = "pending" ]; then
     for i in $(seq 1 60 | sort -nr)
     do
       ls /swarm/nodes
-      [ $(ls /swarm/nodes/ | wc -l) -eq $NODES ] && break
+      [ "$(ls /swarm/nodes/ | wc -l)" -eq "$NODES" ] && break
       [ $i -eq 1 ] && log "Ingress IP detection for all nodes failed!" && exit 1
       sleep 0.5
     done
