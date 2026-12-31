@@ -1336,7 +1336,7 @@ disk_add_device() {
 
     # Create a dedicated I/O thread (dataplane) to offload block I/O
     # -object iothread,id=ioth$id : defines an iothread with a unique identifier
-    -object iothread,id=ioth$id
+    -object "iothread,id=ioth$id"
 
     # Attach a virtio-blk PCI frontend to the backend and iothread
     # -device virtio-blk-pci     : create a virtio block device on PCI bus
@@ -1344,7 +1344,7 @@ disk_add_device() {
     # iothread=ioth$id           : process requests in dedicated I/O thread
     # queue-size=1024            : set depth of each virtqueue
     # num-queues=$queues         : one queue per vCPU, up to 8, allowing parallel I/O across vCPUs
-    -device virtio-blk-pci,drive=drv$id,iothread=ioth$id,queue-size=1024,num-queues=$queues
+    -device "virtio-blk-pci,drive=drv$id,iothread=ioth$id,queue-size=1024,num-queues=$queues"
   )
 }
 
@@ -1380,8 +1380,8 @@ do_networks() {
     fi
 
     IFACES+=(
-        -netdev tap,id=qemu$id,ifname=tap-$DOCKER_IF,script=$QEMU_IFUP,downscript=$QEMU_IFDOWN,vhost=$vhost
-        -device virtio-net-pci,netdev=qemu$id,mac=$mac,rombar=$id
+        -netdev "tap,id=qemu$id,ifname=tap-$DOCKER_IF,script=$QEMU_IFUP,downscript=$QEMU_IFDOWN,vhost=$vhost"
+        -device "virtio-net-pci,netdev=qemu$id,mac=$mac,rombar=$id"
     )
 
     id=$((id+1))
@@ -1448,7 +1448,7 @@ fi
 # Software emulation (TCG) keeps a cache of translated code which, by default, may grow to
 # 1GiB. Size it to RUNCVM_QEMU_TCG_TB_MEM_SIZE (Mb), which runcvm-runtime adds to the
 # container's memory limit, keeping the container's memory limit aligned with QEMU's use.
-TCG_ACCEL=(-accel tcg,tb-size=${RUNCVM_QEMU_TCG_TB_MEM_SIZE:-128})
+TCG_ACCEL=(-accel "tcg,tb-size=${RUNCVM_QEMU_TCG_TB_MEM_SIZE:-128}")
 
 if [ "$RUNCVM_QEMU_ARCH" = "arm64" ]; then
   CMD="$(which qemu-system-aarch64)"
@@ -1487,10 +1487,10 @@ else
   # kernel_irqchip is a KVM-only feature, so it is omitted from the TCG variant.
   if [ "$ACCEL" = "kvm" ]; then
     MACHINE+=(-cpu host,pmu=off)
-    MACHINE+=(-machine q35,accel=kvm,sata=off,vmport=off,smm=on,dump-guest-core=off,hpet=off,usb=$USB,kernel_irqchip=on)
+    MACHINE+=(-machine "q35,accel=kvm,sata=off,vmport=off,smm=on,dump-guest-core=off,hpet=off,usb=$USB,kernel_irqchip=on")
   else
     MACHINE+=(-cpu max)
-    MACHINE+=(-machine q35,sata=off,vmport=off,smm=on,dump-guest-core=off,hpet=off,usb=$USB "${TCG_ACCEL[@]}")
+    MACHINE+=(-machine "q35,sata=off,vmport=off,smm=on,dump-guest-core=off,hpet=off,usb=$USB" "${TCG_ACCEL[@]}")
   fi
 
   # Enable the QEMU debug exit device for debugging purposes.
@@ -1585,7 +1585,7 @@ echo "$CONSOLE_DEV" >/.runcvm/console
 KERNEL_LOG=/.runcvm/state/kernel.log
 if [ "$RUNCVM_KERNEL_DEBUG" != "1" ]; then
   CONSOLE+=(
-    -chardev file,id=kernellog0,path=$KERNEL_LOG
+    -chardev "file,id=kernellog0,path=$KERNEL_LOG"
     -device virtconsole,chardev=kernellog0,id=kernellog0,name=org.runcvm.kernel-log
   )
   [ "$CONSOLE_DEV" = "hvc0" ] && KERNEL_LOG_DEV="hvc1" || KERNEL_LOG_DEV="hvc0"
@@ -1593,7 +1593,7 @@ fi
 
 # Generate QEMU display options
 if [ -n "$RUNCVM_QEMU_DISPLAY" ]; then
-  DISPLAY+=(-display $RUNCVM_QEMU_DISPLAY)
+  DISPLAY+=(-display "$RUNCVM_QEMU_DISPLAY")
 fi
 
 if [ -n "$RUNCVM_QEMU_VGA" ]; then
@@ -1609,7 +1609,7 @@ if [ -n "$RUNCVM_QEMU_VGA" ]; then
       *) error "Error: RUNCVM_QEMU_VGA '$RUNCVM_QEMU_VGA' is unsupported on arm64, which supports: none, std, virtio" ;;
     esac
   else
-    DISPLAY+=(-vga $RUNCVM_QEMU_VGA)
+    DISPLAY+=(-vga "$RUNCVM_QEMU_VGA")
   fi
 
   if [ "$RUNCVM_QEMU_VGA" != "none" ]; then
@@ -1620,7 +1620,7 @@ if [ -n "$RUNCVM_QEMU_VGA" ]; then
     # For now, unless/until `-device virtio-gpu-pci` support is provided,
     # the VNC display is only relevant if VGA is not 'none'
     if [ -n "$RUNCVM_QEMU_VNC_DISPLAY" ]; then
-      DISPLAY+=(-vnc :$RUNCVM_QEMU_VNC_DISPLAY,password=off)
+      DISPLAY+=(-vnc ":$RUNCVM_QEMU_VNC_DISPLAY,password=off")
     fi
   fi
 fi
@@ -1647,7 +1647,7 @@ if [ "$RUNCVM_BIOS" = "EFI" ]; then
   OPTS+=(
     # -drive if=pflash,format=raw,unit=0,readonly=on,file=$RUNCVM_GUEST/usr/share/OVMF/OVMF_CODE.fd
     # -drive if=pflash,format=raw,unit=1,readonly=on,file=$RUNCVM_GUEST/usr/share/OVMF/OVMF_VARS.fd
-    -bios $RUNCVM_GUEST/usr/share/OVMF/OVMF.fd
+    -bios "$RUNCVM_GUEST/usr/share/OVMF/OVMF.fd"
   )
 fi
 
@@ -1705,8 +1705,8 @@ MEM_BACKEND=(-numa node,memdev=mem -object "$MEM_OBJECT")
 # Queue sizes of 16-64 can outperform 1024 in some scenarios; 1024 is the default.
 VIRTIOFS_QUEUE_SIZE=1024
 VIRTIOFS+=(
-  -chardev socket,id=virtiofs,path=$QEMU_VIRTIOFSD_SOCKET
-  -device vhost-user-fs-pci,queue-size=$VIRTIOFS_QUEUE_SIZE,chardev=virtiofs,tag=runcvmfs,ats=off
+  -chardev "socket,id=virtiofs,path=$QEMU_VIRTIOFSD_SOCKET"
+  -device "vhost-user-fs-pci,queue-size=$VIRTIOFS_QUEUE_SIZE,chardev=virtiofs,tag=runcvmfs,ats=off"
 )
 
 # Experimental: Enable to specify a dedicated PCI bridge
@@ -1746,11 +1746,11 @@ APPEND+=(systemd.show_status=1)
 # RUNCVM_KERNEL_DEBUG=1; otherwise, after the kernel log, the consoles the kernel would choose
 # itself: tty0 on x86; tty0 and ttyAMA0 (the device tree's stdout-path) on arm64.
 if [ "$RUNCVM_KERNEL_DEBUG" = "1" ]; then
-  APPEND+=($EARLY_CONSOLE console=$CONSOLE_DEV)
+  APPEND+=(${EARLY_CONSOLE:+"$EARLY_CONSOLE"} "console=$CONSOLE_DEV")
 elif [ "$RUNCVM_QEMU_ARCH" = "arm64" ]; then
-  APPEND+=(quiet console=$KERNEL_LOG_DEV console=tty0 console=ttyAMA0)
+  APPEND+=(quiet "console=$KERNEL_LOG_DEV" console=tty0 console=ttyAMA0)
 else
-  APPEND+=(quiet console=$KERNEL_LOG_DEV console=tty0)
+  APPEND+=(quiet "console=$KERNEL_LOG_DEV" console=tty0)
 fi
 
 ARGS=(
@@ -1768,7 +1768,7 @@ ARGS=(
   # N.B. There is a counterintuitive relationship between cpus and memory, and performance:
   # - more cpus needs more memory to maintain the same virtiofs disk I/O performance.
   -m "$RUNCVM_MEM_SIZE"
-  -smp $RUNCVM_CPUS,cores=1,threads=1,sockets=$RUNCVM_CPUS,maxcpus=$RUNCVM_CPUS
+  -smp "$RUNCVM_CPUS,cores=1,threads=1,sockets=$RUNCVM_CPUS,maxcpus=$RUNCVM_CPUS"
 
   # Creates a virtio-serial bus on the PCI bus; this is used for the guest agent and virtiofs
   -device virtio-serial-pci,id=serial0 
@@ -1790,16 +1790,16 @@ ARGS=(
   "${CONSOLE[@]}"
 
   # Support for guest agent
-  -chardev socket,id=qemuguest0,path=$QEMU_GUEST_AGENT,server=on,wait=off
+  -chardev "socket,id=qemuguest0,path=$QEMU_GUEST_AGENT,server=on,wait=off"
   -device virtserialport,chardev=qemuguest0,name=org.qemu.guest_agent.0
 
   # Creates a unix socket for the QEMU monitor
-  -monitor unix:$QEMU_MONITOR_SOCKET,server,nowait
+  -monitor "unix:$QEMU_MONITOR_SOCKET,server,nowait"
 
   # Kernel and initrd and kernel cmdline
-  -kernel $RUNCVM_KERNEL_PATH
-  -initrd $RUNCVM_KERNEL_INITRAMFS_PATH
-  -L $RUNCVM_GUEST/usr/share/qemu
+  -kernel "$RUNCVM_KERNEL_PATH"
+  -initrd "$RUNCVM_KERNEL_INITRAMFS_PATH"
+  -L "$RUNCVM_GUEST/usr/share/qemu"
   -append "$RUNCVM_KERNEL_ROOT $INIT rw ${APPEND[*]} $RUNCVM_KERNEL_APPEND"
 )
 

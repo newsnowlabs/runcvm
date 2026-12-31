@@ -187,14 +187,14 @@ log "RunCVM Runtime Installer"
 log "========================"
 log
 
-if [ $(id -u) -ne 0 ]; then
+if [ "$(id -u)" -ne 0 ]; then
   log "- Error: $0 must be run as root. Please relaunch using sudo."
   usage
 fi
 
 for app in docker dockerd
 do
-  if [ -z $(which docker) ]; then
+  if [ -z "$(which docker)" ]; then
     log "- Error: $0 currently requires the '$app' binary; please install it and try again"
     usage
   fi
