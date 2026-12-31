@@ -1,0 +1,26 @@
+#!/bin/bash
+# Sets Docker's "userland-proxy" setting in /etc/docker/daemon.json, creating the file if there
+# is none, and leaves its other settings unchanged. dockerd reads the setting when it starts:
+# restart it afterwards (tests/engines/host-state normalise docker does).
+#
+# Usage: userland-proxy on|off
+#
+# The integration tests run, by default, with the setting off: published ports then reach
+# containers through the packet-filter rules that dockerd writes for each path, and not through
+# docker-proxy. CI also runs them with the setting on, Docker's default.
+
+set -eo pipefail
+
+case "$1" in
+  on) value=true ;;
+  off) value=false ;;
+  *) echo "userland-proxy: usage: userland-proxy on|off" >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || { echo "userland-proxy: must run as root" >&2; exit 1; }
+
+conf=/etc/docker/daemon.json
+mkdir -p /etc/docker
+[ -s "$conf" ] || echo '{}' >"$conf"
+jq --argjson v "$value" '."userland-proxy" = $v' "$conf" >"$conf.new"
+mv "$conf.new" "$conf"
+echo "userland-proxy: $1 in $conf"
