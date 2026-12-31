@@ -25,7 +25,8 @@
 # - A pull request's run, by default, runs the core tier:
 #   - on amd64, in the GH test jobs, under that Docker and under the static Podman build in the pr
 #     set of tests/engines/podman/static-versions (rootful, tests/run --engine podman);
-#   - on arm64, in the AWS job, under that Docker and that Podman;
+#   - on arm64, in the AWS job, under that Docker and that Podman, and the small set of tests
+#     (OLDER_DOCKER_TESTS, below) under that Docker with the userland proxy on (docker+proxy);
 #   - on arm64, in the GH arm64 job, under that Docker alone.
 #   It also runs the core tier in the GH test jobs under that Docker with the userland proxy on
 #   (docker+proxy); and a small set of tests (OLDER_DOCKER_TESTS, below: networking, DNS,
@@ -51,11 +52,12 @@
 #   that the labels then select. Removing ci:-amd64 runs the GH amd64 jobs, and removing
 #   ci:-arm64 the arm64 jobs. Other label changes run nothing.
 # - Nightly, on main, the GH jobs and the AWS job: every tier, under the pinned Docker, the
-#   runner's Podman and each static Podman build; and in the GH jobs, the core tier under each
-#   Docker in the older and distro sets, and under the pinned Docker with the userland proxy on,
-#   and the small set under each older and distro Docker with the userland proxy on; with a build that uses no cached layers and pulls its
-#   base images afresh, so that changes upstream (Alpine, Docker,
-#   the kernels' packages) that break the build or the tests show up without a commit here.
+#   runner's Podman and each static Podman build, and the core tier under the pinned Docker with
+#   the userland proxy on; and in the GH jobs, the core tier under each Docker in the older and
+#   distro sets, and the small set under each of them with the userland proxy on; with a build
+#   that uses no cached layers and pulls its base images afresh, so that changes upstream
+#   (Alpine, Docker, the kernels' packages) that break the build or the tests show up without a
+#   commit here.
 #   GitHub disables a public repository's scheduled workflows after 60 days without activity
 #   in it, and emails before doing so; the Actions tab re-enables them. GitHub sends a scheduled
 #   run's failure notices to whoever last changed the schedule.
@@ -383,7 +385,8 @@ jobs:
             done
           fi
           # The list has no older or distro Docker: the AWS job, which the list also describes, runs none.
-          list=$(printf '%s\n' "${engines[@]}" | jq -R . | jq -cs .)
+          # It has docker+proxy, which the AWS job runs after docker.
+          list=$(printf '%s\n' docker docker+proxy "${engines[@]:1}" | jq -R . | jq -cs .)
           matrix=$(printf '%s\n' "${entries[@]}" | jq -cs .)
           echo "Engines: $list"
           echo "Matrix: $matrix"
@@ -757,8 +760,10 @@ jobs:
           aws-region: us-east-1
 
       # PODMAN, for launch: none, pr, system or all, as the engines job chooses. ENGINES: the
-      # engines to run the tests under, in turn: docker, podman (Ubuntu's) and podman-<version>
-      # for each static build that PODMAN installs.
+      # engines to run the tests under, in turn: docker, docker+proxy (Docker with the userland
+      # proxy on), podman (Ubuntu's) and podman-<version> for each static build that PODMAN
+      # installs. PROXY_TESTS: docker+proxy's tests: by hand, the tests input; nightly, the core
+      # tier; on pull requests, OLDER_DOCKER_TESTS.
       - name: Engines
         env:
           EVENT: ${{ github.event_name }}
@@ -775,7 +780,10 @@ jobs:
           elif [ -n "$PODMAN_INPUT" ]; then
             podman=$PODMAN_INPUT
           fi
-          engines=docker
+          proxy_tests=$OLDER_DOCKER_TESTS
+          [ "$EVENT" = schedule ] && proxy_tests='--tier core'
+          [ "$EVENT" = workflow_dispatch ] && proxy_tests=$TESTS
+          engines='docker docker+proxy'
           case "$podman" in
             pr) sets=(--set pr) ;;
             system) engines+=" podman" ;;
@@ -786,9 +794,10 @@ jobs:
               engines+=" podman-$v"
             done
           fi
-          echo "Engines: $engines"
+          echo "Engines: $engines; docker+proxy's tests: $proxy_tests"
           echo "PODMAN=$podman" >>"$GITHUB_ENV"
           echo "ENGINES=$engines" >>"$GITHUB_ENV"
+          echo "PROXY_TESTS=$proxy_tests" >>"$GITHUB_ENV"
 
       - name: SSH key and address
         run: |
