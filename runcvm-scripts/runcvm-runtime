@@ -571,6 +571,26 @@ if [ "$COMMAND" = "create" ]; then
     error "The host's network namespace (e.g. --network=host) is not supported: a RunCVM Container/VM needs a network namespace of its own"
   fi
 
+  # The workload runs in the VM, under the VM's own kernel, so an option that gives the container one
+  # of the host's other namespaces, or another container's PID namespace, would not act on the
+  # workload, only on RunCVM's own processes in the container. Two cases are not errors:
+  # - On a cgroup v1 host, the host's cgroup namespace is the engine's default.
+  # - An IPC or UTS namespace of another container: each container in a Podman pod has the pod's.
+  for ns in $(jq_get "$CFG" '(.linux.namespaces // []) as $ns |
+    (["pid","ipc","uts","cgroup"] - [$ns[].type])[], ($ns[] | select(.type == "pid" and (.path // "") != "") | "shared-pid")'); do
+    case "$ns" in
+      pid) error "The host's PID namespace (e.g. --pid=host) is not supported: the workload runs in the VM, which has its own processes" ;;
+      shared-pid) error "Another container's PID namespace (e.g. --pid=container:<name|id>) is not supported: the workload runs in the VM, which has its own processes" ;;
+      ipc) error "The host's IPC namespace (e.g. --ipc=host) is not supported: the workload runs in the VM, which has its own IPC objects" ;;
+      uts) error "The host's UTS namespace (e.g. --uts=host) is not supported: the workload runs in the VM, which has its own hostname" ;;
+      cgroup)
+        if [ -e /sys/fs/cgroup/cgroup.controllers ]; then
+          error "The host's cgroup namespace (e.g. --cgroupns=host) is not supported: the workload runs in the VM, which has its own cgroups; use --cgroupns=private where the host's is the engine's default"
+        fi
+        ;;
+    esac
+  done
+
   # Pending support for user-specified mountpoint for the guest (VM) binaries and scripts
   set_config_env "RUNCVM_GUEST" "$RUNCVM_GUEST"
 

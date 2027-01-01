@@ -27,6 +27,11 @@
   (125), with the error from runcvm-runtime.
 - RUNCVM_VIRTIOFSD_POLL_US other than a whole number from 0 to 1000:
   creation fails (125), with the error from runcvm-runtime.
+- --pid=host, --ipc=host, --uts=host, --cgroupns=host (on a cgroup v2
+  host) and --pid=container:<name|id>: creation fails (125), with the error
+  from runcvm-runtime. --ipc=container:<name|id> is not an error, as each
+  container in a Podman pod has the pod's IPC namespace: the workload
+  runs in the VM.
 - A RUNCVM_DISKS spec missing its fields: the Container/VM exits with
   status 241 before the VM starts, with the error from the entrypoint.
 """
@@ -37,8 +42,17 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import framework as t  # noqa: E402
 
+# A plain container, whose namespaces the --pid=container: and --ipc=container: cases name
+PEER = t.unique("peer")
+CGROUP_V2 = os.path.exists("/sys/fs/cgroup/cgroup.controllers")
+
 # (name, docker run options, expected exit status, expected message)
 CASES = [
+    ("pid-host", ["--pid=host"], 125, "RunCVM: Error: The host's PID namespace (e.g. --pid=host) is not supported"),
+    ("pid-container", ["--pid=container:" + PEER], 125,
+     "RunCVM: Error: Another container's PID namespace (e.g. --pid=container:<name|id>) is not supported"),
+    ("ipc-host", ["--ipc=host"], 125, "RunCVM: Error: The host's IPC namespace (e.g. --ipc=host) is not supported"),
+    ("uts-host", ["--uts=host"], 125, "RunCVM: Error: The host's UTS namespace (e.g. --uts=host) is not supported"),
     ("kernel", ["--env=RUNCVM_KERNEL=nosuchdist/1.0"], 125,
      "RunCVM: Error: Kernel 'nosuchdist/1.0' not found"),
     ("kernel-format", ["--env=RUNCVM_KERNEL=Not/A/Kernel"], 125,
@@ -71,13 +85,24 @@ CASES = [
      "RunCVM: Error: RUNCVM_VIRTIOFSD_POLL_US '1001' invalid (should be a whole number of microseconds from 0 to 1000)"),
     ("disks", ["--env=RUNCVM_DISKS=/disks/disk1"], 241,
      "disk spec '/disks/disk1' invalid: src, dst and fs must all be specified"),
+    ("ipc-container", ["--ipc=container:" + PEER], 0, "workload-ran"),
 ]
+if CGROUP_V2:
+    CASES.append(("cgroupns-host", ["--cgroupns=host"], 125,
+                  "RunCVM: Error: The host's cgroup namespace (e.g. --cgroupns=host) is not supported"))
+else:
+    t.skip_check("--cgroupns=host", "on a cgroup v1 host, it is the engine's default")
 
 
 def run(case):
     name, opts, _, _ = case
     return t.docker("run", "--rm", "--name", t.unique(name), *t.labels(), "--runtime=" + t.RUNTIME,
-                    *t.vm_opts(), *opts, "alpine", "true", timeout=600)
+                    *t.vm_opts(), *opts, "alpine", "echo", "workload-ran", timeout=600)
+
+
+t.docker("run", "-d", "--name", PEER, *t.labels(), "--runtime=runc", "--ipc=shareable", "alpine", "sleep", "600",
+         check=True)
+t.cleanup_container(PEER)
 
 
 for (name, opts, status, message), r in zip(CASES, t.parallel(run, CASES)):
@@ -86,7 +111,7 @@ for (name, opts, status, message), r in zip(CASES, t.parallel(run, CASES)):
                 context="exit status %d\n%s" % (r.returncode, r.stdout))
     else:
         t.check("%s: exit status" % opts[0], status, r.returncode, context=r.stdout)
-    if not t.check("%s: error message" % opts[0], True, message in r.stdout):
+    if not t.check("%s: %s" % (opts[0], "error message" if status else "workload ran"), True, message in r.stdout):
         t.log("output:\n%s" % r.stdout)
 
 t.finish()
