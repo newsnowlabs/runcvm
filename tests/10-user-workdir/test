@@ -32,10 +32,12 @@ test_output() {
 
 # Create custom network
 log -n "Creating network '$NETWORK' ..."
+# shellcheck disable=SC2046 # labels prints words to split
 docker network create $(labels) $NETWORK
 
 # Create and run the container
 log -n "Launching runcvm container with command '$COMMAND' ..."
+# shellcheck disable=SC2046 # labels and vm_opts print words to split
 docker run \
   -d \
   --rm \

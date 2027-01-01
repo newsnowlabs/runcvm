@@ -19,11 +19,13 @@ networks() {
 
 _cleanup() {
   echo "> ($h) Cleaning up nodes ..."
+  # shellcheck disable=SC2046 # nodes prints words to split
   docker rm -f $(nodes) 2>/dev/null
   echo
 
   if [ "$(volumes)" != "" ]; then
     echo "> ($h) Cleaning up volumes ..."
+    # shellcheck disable=SC2046 # volumes prints words to split
     docker volume rm -f $(volumes)
   fi
   echo
@@ -36,6 +38,7 @@ _cleanup() {
   
   if [ "$(networks)" != "" ]; then
     echo "> ($h) Cleaning up networks ..."
+    # shellcheck disable=SC2046 # networks prints words to split
     docker network rm $(networks)
   fi
   echo
@@ -69,13 +72,16 @@ h=$(hostname)
 cleanup
 
 echo "> ($h) Creating network $NODE-network ..."
+# shellcheck disable=SC2046 # networks prints words to split
 docker network rm $(networks) 2>/dev/null || true
+# shellcheck disable=SC2046 # labels prints words to split
 docker network create $(labels) $NODE-network
 
 # Launch a mariadb VM using RunCVM, with 1 CPU and 1G of memory unless the runner gives a size
 # (--vm-cpus, --vm-memory): vm_opts follows those defaults, so that Docker takes its values.
 # Nothing outside the VM changes its files, so it suits any cache policy the runner gives.
 echo "> ($h) Launch RunCVM mariadb server as $NODE-mysqld ..."
+# shellcheck disable=SC2046 # labels and vm_opts print words to split
 docker run $(labels) --runtime=${RUNTIME:-runcvm} --cpus=1 --memory=1G $(vm_opts) -d --rm --name=$NODE-mysqld --hostname=$NODE-mysqld --network=$NODE-network --env=MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb
 
 echo "> ($h) Monitoring mariadb logs ..."
@@ -91,6 +97,7 @@ if [ "$RUNCVM_TEST_ACCEL" = "tcg" ]; then WAIT=600; else WAIT=40; fi
 # image, which includes the mariadb client, so that the test does not depend on installing a
 # client from the internet at run time.
 echo "> ($h) Launching a standard container as client $NODE-mysql ..."
+# shellcheck disable=SC2046 # labels prints words to split
 docker run -d --rm $(labels) --runtime=runc --network=$NODE-network --name=$NODE-mysql --hostname=$NODE-mysql --entrypoint=sleep mariadb infinity
 
 # Run the mariadb client in the client container against the mariadb VM, with the given arguments
