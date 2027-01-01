@@ -627,6 +627,7 @@ In the below summary of RunCVM's current main features and limitations, [+] is u
       - [+] `--entrypoint` is supported
       - [+] `--init` - is supported (but runs RunCVM's own VM init process rather than Docker's default, `tini`)
       - [-] `--cap-add`, `--cap-drop` and `--security-opt=no-new-privileges` are unsupported: the Container/VM starts, but they have no effect on the workload, which runs under the VM's own kernel, and a future release may apply them to the VM's processes. Nor are they a supported way to change how RunCVM's own processes in the container are confined: by default ([`RUNCVM_CAPS=minimal`](#runcvm_caps)) those processes hold exactly the capabilities they need, whatever the container was given (see [Security](#features-and-limitations)), and [`RUNCVM_SYS_ADMIN=1`](#runcvm_sys_admin) adds `CAP_SYS_ADMIN` where it's needed.
+      - [-] `--pid=host`, `--pid=container:<name|id>`, `--ipc=host`, `--uts=host` and `--cgroupns=host` are not supported. RunCVM rejects the Container/VM when the engine creates it. The workload runs in the VM, which has its own processes, IPC objects, hostname and cgroups. On a host with cgroup v1, `--cgroupns=host` is the engine's default, and RunCVM accepts it. RunCVM also accepts `--ipc=container:<name|id>`, but the option has no effect on the workload.
    - stdio/Terminals
       - [+] `--detach` (or `-d`) is supported
       - [+] `--interactive` (or `-i`) is supported
