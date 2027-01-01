@@ -192,14 +192,12 @@ if [ "$(id -u)" -ne 0 ]; then
   usage
 fi
 
-for app in docker dockerd
-do
-  if [ -z "$(which docker)" ]; then
-    log "- Error: $0 currently requires the '$app' binary; please install it and try again"
-    usage
-  fi
-done
-
+# Only the docker client must be in PATH: 'docker info', below, checks that dockerd is running, and
+# a running dockerd's own binary need not be in PATH.
+if [ -z "$(which docker)" ]; then
+  log "- Error: $0 currently requires the 'docker' binary; please install it and try again"
+  usage
+fi
 
 while [ $# -gt 0 ]
 do
