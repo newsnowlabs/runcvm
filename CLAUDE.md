@@ -46,9 +46,11 @@ the runtime or the scripts.
   and `engine-plus.json` from the copied lists.
 - `.github/shellcheck` runs ShellCheck, at warning severity, on every shell script: those with a
   sh or bash shebang, and those that start with a `# shellcheck shell=` directive. It leaves out
-  `build-utils/make-bundelf-bundle.sh`, which is BundELF's. Run it after changing a shell script.
-  CI (`.github/workflows/shellcheck.yml`) fails on an error or a warning. Where a warning does not
-  apply, put a `# shellcheck disable=<code> # <reason>` directive before the command.
+  `build-utils/make-bundelf-bundle.sh`, which is BundELF's. Run it before each push that changes a
+  shell script, and always before you mark a pull request ready: an error or a warning fails CI
+  before the build and the tests, and the commit that fixes it needs a full CI run of its own. If
+  a warning does not apply, put a `# shellcheck disable=<code> # <reason>` directive before the
+  command.
 - RunCVM needs KVM (`/dev/kvm`). CI (`.github/workflows/ci.yml`) runs
   the tests in real Container/VMs under KVM: GitHub's x86-64 runners provide nested KVM, and
   its AWS job runs the arm64 tests on an AWS metal host. The integration tests need a Docker daemon with the `runcvm`
