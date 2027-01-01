@@ -83,6 +83,26 @@
  
  /* Note: PAM auth is quite simple and only works for PAM modules which just do
   * a simple "Login: " "Password: " (you can edit the strings in svr-authpam.c).
+@@ -310,12 +316,16 @@
+ 
+ /* Specify the number of clients we will allow to be connected but
+  * not yet authenticated. After this limit, connections are rejected */
+-/* The first setting is per-IP, to avoid denial of service */
+-#define MAX_UNAUTH_PER_IP 5
++/* Each 'docker exec' is a client, and all of them connect from the container's
++ * address, so the per-IP limit is the same as the global one. Only the
++ * container and the VM itself can connect, so neither limit need deter a
++ * denial of service. Each such client holds a file descriptor that select()
++ * watches: keep the limits well below its maximum, FD_SETSIZE (1024). */
++#define MAX_UNAUTH_PER_IP 256
+ 
+ /* And then a global limit to avoid chewing memory if connections
+  * come from many IPs */
+-#define MAX_UNAUTH_CLIENTS 30
++#define MAX_UNAUTH_CLIENTS 256
+ 
+ /* Default maximum number of failed authentication tries (server option) */
+ /* -T server option overrides */
 --- a/src/svr-auth.c
 +++ b/src/svr-auth.c
 @@ -224,12 +224,26 @@ static int check_group_membership(gid_t check_gid, const char* username, gid_t u
