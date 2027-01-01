@@ -32,11 +32,13 @@ modprobe ip_vs
 
 
 log "Checking network ..."
+# shellcheck disable=SC2046 # bash does not split a here-string
 read -r DOCKER_IF DOCKER_IF_GW \
-  <<< "$(ip -json route show | jq -j '.[] | select(.dst == "default") | .dev, " ", .gateway')"
+  <<< $(ip -json route show | jq -j '.[] | select(.dst == "default") | .dev, " ", .gateway')
 
+# shellcheck disable=SC2046 # bash does not split a here-string
 read -r DOCKER_IF_IP DOCKER_IF_MTU <<< \
-  "$(ip -json addr show eth0 | jq -j '.[0] | .addr_info[0].local, " ", .mtu')"
+  $(ip -json addr show eth0 | jq -j '.[0] | .addr_info[0].local, " ", .mtu')
 
 log "- DOCKER_IF=$DOCKER_IF DOCKER_IF_IP=$DOCKER_IF_IP DOCKER_IF_GW=$DOCKER_IF_GW DOCKER_IF_MTU=$DOCKER_IF_MTU"
 
