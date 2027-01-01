@@ -1,5 +1,6 @@
-# Runs .github/shellcheck, which checks every shell script with ShellCheck at error severity, so
-# that a change that adds an error fails. ubuntu-24.04 includes ShellCheck (0.9.0, from Ubuntu).
+# Runs .github/shellcheck, which checks the repository's own shell scripts with ShellCheck at
+# warning severity, so that a change that adds an error or a warning fails. ubuntu-24.04 includes
+# ShellCheck (0.9.0, from Ubuntu).
 # It does not run on a draft pull request; it runs when the pull request is marked ready.
 name: ShellCheck
 
@@ -19,5 +20,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: ShellCheck at error severity
+      - name: ShellCheck at warning severity
         run: .github/shellcheck

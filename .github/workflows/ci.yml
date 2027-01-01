@@ -13,6 +13,9 @@
 # - Draft pull requests run nothing; marking one ready for review runs CI, except the GH jobs or
 #   the AWS job where earlier runs on the pull request's head commit (e.g. by hand, while it was
 #   a draft) passed them: see the engines job.
+# - Except nightly, the engines job first runs ShellCheck (.github/shellcheck). If it fails, no other
+#   job runs. With ci:-amd64, or by hand on AWS alone, the engines job does not run, and the
+#   ShellCheck workflow (shellcheck.yml) alone runs ShellCheck.
 # - Every job installs a pinned Docker Engine: the version in the pr set of
 #   tests/engines/docker/versions, from Docker's apt repository (tests/engines/docker/install).
 #   Docker's "userland-proxy" setting is off (tests/engines/docker/userland-proxy), except in the
@@ -171,10 +174,10 @@ jobs:
     # Pull requests: not drafts, nor with ci:skip or ci:-amd64; and not for label changes, except
     # removing ci:skip or ci:-amd64, since labels select the integration tests' tier and engines,
     # which selftest does not use. Not when earlier runs passed the GH jobs (see the engines job);
-    # !cancelled() lets it run when the engines job is skipped.
+    # !cancelled() lets it run when the engines job is skipped, but not when that job fails.
     needs: engines
     if: >-
-      needs.engines.outputs.covered != 'true' && !cancelled() &&
+      needs.engines.outputs.covered != 'true' && needs.engines.result != 'failure' && !cancelled() &&
       (github.event_name != 'workflow_dispatch' || inputs.hosts != 'AWS') &&
       (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
@@ -315,6 +318,14 @@ jobs:
       covered_aws: ${{ steps.covered.outputs.covered_aws }}
     steps:
       - uses: actions/checkout@v4
+
+      # Every other job needs this one, and does not run if it fails: so a ShellCheck error or warning
+      # stops the run before the build, the tests and the AWS host. Not nightly, when the tests must
+      # run whatever a new version of ShellCheck in the runner's image reports.
+      - name: ShellCheck at warning severity
+        if: github.event_name != 'schedule'
+        run: .github/shellcheck
+
       - id: list
         env:
           EVENT: ${{ github.event_name }}
@@ -568,10 +579,10 @@ jobs:
     # Pull requests: not drafts, nor with ci:skip or ci:-arm64; for label changes, only adding
     # ci:extended or ci:all, or removing ci:skip or ci:-arm64 (it runs Docker alone, so the
     # Podman labels do not concern it). Not when earlier runs passed the GH jobs (see the engines
-    # job); !cancelled() lets it run when the engines job is skipped.
+    # job); !cancelled() lets it run when the engines job is skipped, but not when that job fails.
     needs: engines
     if: >-
-      needs.engines.outputs.covered != 'true' && !cancelled() &&
+      needs.engines.outputs.covered != 'true' && needs.engines.result != 'failure' && !cancelled() &&
       (github.event_name != 'workflow_dispatch' || inputs.hosts != 'AWS') &&
       (github.event_name != 'pull_request' || (
         !github.event.pull_request.draft &&
@@ -706,11 +717,12 @@ jobs:
     # Nightly; by hand, where the hosts input includes AWS; pull requests, not drafts, nor with
     # ci:skip or ci:-arm64, nor from forks; for label changes, only adding ci:extended, ci:all or
     # ci:podman:all, or removing ci:skip, ci:-podman or ci:-arm64. Not when earlier runs passed
-    # this job (see the engines job); !cancelled() lets it run when the engines job is skipped.
+    # this job (see the engines job); !cancelled() lets it run when the engines job is skipped, but
+    # not when that job fails.
     needs: engines
     if: >-
       github.repository == 'newsnowlabs/runcvm' &&
-      needs.engines.outputs.covered_aws != 'true' && !cancelled() && (
+      needs.engines.outputs.covered_aws != 'true' && needs.engines.result != 'failure' && !cancelled() && (
         github.event_name == 'schedule' ||
         (github.event_name == 'workflow_dispatch' && inputs.hosts != 'GH') ||
         (github.event_name == 'pull_request' &&
