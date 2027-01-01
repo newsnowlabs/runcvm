@@ -3,10 +3,19 @@
 
 In the container on the host, the RunCVM package (/.runcvm/guest) is mounted
 read-only, nosuid and nodev, and the VM's root filesystem (/vm) nosuid and
-nodev; RunCVM's processes (the container's init and QEMU) dump no core
-(RLIMIT_CORE 0, soft and hard), by default and with --ulimit core=-1. In the
-VM, whose own kernel decides what setuid files do there, a setuid program in
-the image runs with its owner's privileges: 'passwd -S', run as an
+nodev. RunCVM's processes have RunCVM's own limits, by default and with
+--ulimit and --pids-limit values that are too low for them or that permit
+core dumps:
+- no core dump (RLIMIT_CORE 0, soft and hard);
+- 1000000 open files, or the host's fs.nr_open if that is lower;
+- no file size limit;
+- on a host that uses cgroup v2, a pids.max of 4096.
+These processes are the container's init, QEMU, virtiofsd and those that
+relay a 'docker exec'. The VM opens more files at the same time than the low
+--ulimit permits.
+
+In the VM, whose own kernel decides what setuid files do there, a setuid
+program in the image runs with its owner's privileges: 'passwd -S', run as an
 unprivileged user, reads /etc/shadow. Each case runs with and without --init.
 """
 
@@ -20,7 +29,9 @@ BOOT_TIMEOUT = 600 if t.ACCEL == "tcg" else 120
 IMAGE = "debian:trixie-slim"
 
 # (name, docker run options)
-CASES = [("default", []), ("ulimit-core", ["--ulimit", "core=-1"])]
+CASES = [("default", []),
+         ("low-limits", ["--ulimit", "core=-1", "--ulimit", "nofile=64:64", "--ulimit", "fsize=1000000",
+                         "--pids-limit", "10"])]
 RUNS = [(init, case) for init in (False, True) for case in CASES]
 
 
@@ -39,16 +50,41 @@ def mount_options(pid):
     return mounts
 
 
-def core_limit(pid):
-    """The 'Max core file size' soft and hard limits of host process PID, or None."""
+def limits(pid):
+    """Host process PID's 'core' (soft and hard), 'nofile' (hard) and 'fsize' (hard) limits, as
+    strings in that order; None if unreadable."""
     try:
         with open("/proc/%s/limits" % pid) as f:
-            for line in f:
-                if line.startswith("Max core file size"):
-                    return line.split()[4:6]
-    except OSError:
-        pass
-    return None
+            # Each limit's name, which holds spaces, takes the first 26 columns.
+            rows = {line[:26].strip(): line[26:].split() for line in f}
+        return [*rows["Max core file size"][:2], rows["Max open files"][1], rows["Max file size"][1]]
+    except (OSError, KeyError, IndexError):
+        return None
+
+
+def pids_max(pid):
+    """The cgroup v2 pids.max of host process PID's cgroup; None without cgroup v2."""
+    try:
+        with open("/proc/%s/cgroup" % pid) as f:
+            path = [line.split(":", 2)[2] for line in f.read().splitlines() if line.startswith("0::")][0]
+        with open("/sys/fs/cgroup%s/pids.max" % path) as f:
+            return f.read().strip()
+    except (OSError, IndexError):
+        return None
+
+
+with open("/proc/sys/fs/nr_open") as nr_open:
+    LIMITS = ["0", "0", str(min(1000000, int(nr_open.read()))), "unlimited"]
+PIDS_MAX = "4096"
+
+# In the VM: opens 500 files at the same time, writes a file of 2 MB, and prints "ok".
+FILES_SCRIPT = """
+mkdir /root/files && cd /root/files || exit 1
+for i in $(seq 500); do : >"$i"; done
+ulimit -n 1000
+for i in $(seq 500); do eval "exec $((i + 10))<$i" || exit 1; done
+head -c 2000000 /dev/zero >big && [ "$(stat -c %s big)" = 2000000 ] && echo ok
+"""
 
 
 def run(item):
@@ -60,10 +96,20 @@ def run(item):
     if r.returncode != 0 or not t.wait_for_exec(container, BOOT_TIMEOUT):
         return {"error": r.stdout + t.docker("logs", container).stdout}
     pid = t.docker("inspect", "-f", "{{.State.Pid}}", container).stdout.strip()
-    qemu = [p for p, args in t.host_processes(container) if "qemu-system" in args]
+    t.docker("exec", "-d", container, "sleep", "601")
+    found = {"container's init": limits(pid)}
+
+    def find_processes():
+        for p, args in t.host_processes(container):
+            for name, word in (("QEMU", "qemu-system"), ("virtiofsd", "virtiofsd"), ("'docker exec' relay", "dbclient")):
+                if word in args:
+                    found[name] = limits(p)
+        return len(found) == 4
+
+    t.wait_for("QEMU, virtiofsd and 'docker exec' processes in %s" % container, 30, find_processes)
+    files = t.docker("exec", container, "bash", "-c", FILES_SCRIPT)
     passwd = t.docker("exec", "-u", "nobody", container, "passwd", "-S", "nobody")
-    return {"mounts": mount_options(pid), "init_core": core_limit(pid),
-            "qemu_core": core_limit(qemu[0]) if qemu else None,
+    return {"mounts": mount_options(pid), "limits": found, "pids_max": pids_max(pid), "files": files.stdout.strip(),
             "passwd": (passwd.returncode, passwd.stdout.strip())}
 
 
@@ -78,8 +124,14 @@ for (init, (name, opts)), results in zip(RUNS, t.parallel(run, RUNS, remove=True
         t.check("%s: %s mounted %s on the host" % (desc, point, ",".join(sorted(wanted))), sorted(wanted),
                 sorted(wanted & mounts.get(point, set())),
                 "%s: %s" % (point, ",".join(sorted(mounts[point])) if point in mounts else "not in its mountinfo"))
-    t.check("%s: container's init dumps no core" % desc, ["0", "0"], results["init_core"])
-    t.check("%s: QEMU dumps no core" % desc, ["0", "0"], results["qemu_core"])
+    for name in ("container's init", "QEMU", "virtiofsd", "'docker exec' relay"):
+        t.check("%s: %s has RunCVM's limits (core soft and hard, open files, file size)" % (desc, name), LIMITS,
+                results["limits"].get(name))
+    if results["pids_max"] is None:
+        t.log("%s: container's pids.max not readable (cgroup v1?); not checked" % desc)
+    else:
+        t.check("%s: container's pids.max" % desc, PIDS_MAX, results["pids_max"])
+    t.check("%s: the VM opens 500 files at the same time and writes a 2 MB file" % desc, "ok", results["files"])
     rc, out = results["passwd"]
     t.check("%s: a setuid program runs with its owner's privileges in the VM ('passwd -S' as nobody)" % desc,
             True, rc == 0 and out.startswith("nobody "))
