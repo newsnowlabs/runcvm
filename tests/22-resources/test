@@ -20,8 +20,9 @@
   CPU headroom: until then, the container's limits and the VM are
   unchanged. Podman before 5 does not keep an update for the next start,
   so there the next start keeps the original resources. 'docker update
-  --pids-limit' takes effect at once. (Checked where the host uses cgroup
-  v2.)
+  --pids-limit' succeeds and has no effect: the container keeps RunCVM's
+  own process limit, also after its next start. (Checked where the host
+  uses cgroup v2.)
 - The VM kernel's command line has initramfs_async=0.
 
 The expected values describe current behaviour. A change to it must update
@@ -135,7 +136,8 @@ for (name, opts, cpus, memory, quota), result in zip(CASES, t.parallel(run, CASE
 
 # 'docker update' of a running Container/VM, created with --cpus=2 --memory=768m: memory and CPU
 # resources take effect at the next start, so the running Container/VM keeps its limits and VM;
-# --pids-limit takes effect at once.
+# --pids-limit has no effect.
+PIDS_LIMIT = "4096"
 UPDATE = ["--memory=1g", "--memory-swap=2g", "--cpus=1", "--cpu-shares=512", "--cpuset-cpus=0"]
 LIMITS = ("memory.max", "cpu.max", "cpu.weight", "cpuset.cpus")
 
@@ -171,7 +173,7 @@ else:
     t.check("update memory and CPUs: VM unchanged until the next start", size, vm_size(container))
     r = t.docker("update", "--pids-limit=200", container)
     t.check("update pids-limit: succeeds", 0, r.returncode, context=r.stdout)
-    t.check("update pids-limit: container's pids.max at once", "200", cgroup_file(container, "pids.max"))
+    t.check("update pids-limit: container keeps RunCVM's pids.max", PIDS_LIMIT, cgroup_file(container, "pids.max"))
 
     t.docker("stop", "-t", "1", container)
     r = t.docker("start", container)
@@ -184,6 +186,7 @@ else:
                 cgroup_file(container, "memory.max"))
         t.check("update, next start: container's cpu.max", "200000 100000", cgroup_file(container, "cpu.max"))
         t.check("update, next start: container's cpuset.cpus", "0", cgroup_file(container, "cpuset.cpus"))
+        t.check("update, next start: container's pids.max", PIDS_LIMIT, cgroup_file(container, "pids.max"))
         cpus, mem = (vm_size(container).split() + ["0", "0"])[:2]
         t.check("update, next start: VM CPUs", "1", cpus)
         t.check("update, next start: VM memory about 1024M (MemTotal %sM)" % mem, True,

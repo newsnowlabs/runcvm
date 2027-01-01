@@ -462,6 +462,25 @@ apparmor_loaded_profile() {
   done </sys/kernel/security/apparmor/profiles
 }
 
+# The resource limits of RunCVM's own processes in the container, whatever the container was given
+# (docker run --ulimit). The workload runs under the VM's own kernel, whose limits apply to it.
+# - RLIMIT_CORE 0: QEMU's core dump would hold the VM's memory.
+# - RLIMIT_NOFILE: virtiofsd keeps a file open for each file that the VM's kernel has cached. So
+#   the hard limit is the highest that virtiofsd uses, or the host's maximum if that is lower.
+#   virtiofsd and QEMU raise their soft limit to it. The other processes need few files.
+# - No other limit: each keeps the container engine's own value.
+RUNCVM_NOFILE=1000000
+if read -r NR_OPEN </proc/sys/fs/nr_open && [ "$NR_OPEN" -lt "$RUNCVM_NOFILE" ]; then
+  RUNCVM_NOFILE="$NR_OPEN"
+fi
+RUNCVM_RLIMITS='[{"type": "RLIMIT_CORE", "soft": 0, "hard": 0},
+  {"type": "RLIMIT_NOFILE", "soft": 1024, "hard": '"$RUNCVM_NOFILE"'}]'
+
+# The most processes and threads in the container, whatever the container was given (docker run
+# --pids-limit). QEMU needs a thread for each vCPU and some for disk I/O, and each 'docker exec'
+# needs a process. None of the workload's processes count, as they run in the VM.
+RUNCVM_PIDS_LIMIT=4096
+
 # RunCVM's capability sets (see the create command's RUNCVM_CAPS): its own processes' needs
 # (minimal), and Docker's default capabilities with CAP_NET_ADMIN (engine).
 RUNCVM_MINIMAL_CAPS='["CAP_CHOWN","CAP_DAC_OVERRIDE","CAP_FOWNER","CAP_FSETID","CAP_MKNOD",
@@ -741,10 +760,12 @@ if [ "$COMMAND" = "create" ]; then
   # Define this at bottom of mounts[] so it is not recursively mounted to /vm
   jq_set "$CFG" '.mounts += [{"destination":"/run","type":"tmpfs","source":"run","options":["nosuid","noexec","nodev","size=1M","mode=700"]}]'
 
-  # RunCVM's processes in the container dump no core (RLIMIT_CORE 0, soft and hard), whatever the
-  # container was given (docker run --ulimit core=...): QEMU's core dump would hold the VM's
-  # memory. The workload runs under the VM's own kernel, whose limits apply to it.
-  jq_set "$CFG" '.process.rlimits = ([.process.rlimits[]? | select(.type != "RLIMIT_CORE")] + [{"type": "RLIMIT_CORE", "soft": 0, "hard": 0}])'
+  # Give the container RunCVM's own resource limits and process limit. The process limit also
+  # replaces a unified cgroup v2 setting (podman run --cgroup-conf pids.max=...).
+  jq_set "$CFG" --argjson rlimits "$RUNCVM_RLIMITS" --argjson pids "$RUNCVM_PIDS_LIMIT" '
+    .process.rlimits = $rlimits
+    | .linux.resources.pids = {"limit": $pids}
+    | if .linux.resources.unified then .linux.resources.unified |= with_entries(select(.key | startswith("pids.") | not)) else . end'
 
   # DETERMINE LAUNCH KERNEL:
   #
@@ -1356,7 +1377,8 @@ elif [ "$COMMAND" = "exec" ]; then
     # (e.g. docker exec --privileged, or the container's --cap-add) and whatever the container's or
     # the exec's RUNCVM_CAPS and RUNCVM_SYS_ADMIN: no more than the container's init holds in any
     # mode. It runs with no_new_privs, as the container's init does.
-    jq_set "$PROCESS" --argjson caps "$RUNCVM_MINIMAL_CAPS" ".capabilities = $RUNCVM_CAPS_EXACTLY | .noNewPrivileges = true"
+    jq_set "$PROCESS" --argjson caps "$RUNCVM_MINIMAL_CAPS" --argjson rlimits "$RUNCVM_RLIMITS" \
+      ".capabilities = $RUNCVM_CAPS_EXACTLY | .noNewPrivileges = true | .rlimits = \$rlimits"
 
     uidgid=$(jq_get "$PROCESS" '(.user.uid | tostring) + ":" + (.user.gid | tostring) + ":" + ((.user.additionalGids // []) | join(","))')
     cwd=$(jq_get "$PROCESS" '.cwd')
@@ -1399,10 +1421,13 @@ elif [ "$COMMAND" = "update" ]; then
   # controllers) take effect when the Container/VM next starts: the engine records them, and
   # 'create' then sizes the VM from them and adds RunCVM's allowance for QEMU and virtiofsd. So
   # 'update' removes them, with any unified cgroup v2 setting for those controllers, and passes
-  # the rest (e.g. --pids-limit) to runc: given --resources, as JSON on stdin, so that the
+  # the rest (e.g. --blkio-weight) to runc: given --resources, as JSON on stdin, so that the
   # engine's file stays unchanged; otherwise, as options. runc must never get them:
   # a memory limit without RunCVM's allowance can get QEMU killed when the VM uses its memory,
   # and the running VM keeps the memory and CPUs that it started with.
+  #
+  # 'update' also removes the process limit (OCI's "pids"): the container has RunCVM's own
+  # ($RUNCVM_PIDS_LIMIT), and a lower one could stop QEMU's threads and 'docker exec'.
   # The runtime's global options and 'update', without the options that follow it.
   UPDATE_ARGS=("${COMMAND_LINE[@]:0:$(( ${#COMMAND_LINE[@]} - $# ))}")
   RESOURCES=
@@ -1413,8 +1438,8 @@ elif [ "$COMMAND" = "update" ]; then
       --resources|-r) RESOURCES="$2"; shift ;;
       --resources=*) RESOURCES="${1#*=}" ;;
       # The forms with '=' first, as --cpu-* also matches e.g. --cpu-shares=512.
-      --memory=*|--memory-swap=*|--memory-reservation=*|--kernel-memory=*|--kernel-memory-tcp=*|--cpu-*=*|--cpuset-*=*) ;;
-      --memory|--memory-swap|--memory-reservation|--kernel-memory|--kernel-memory-tcp|--cpu-*|--cpuset-*) shift ;;
+      --memory=*|--memory-swap=*|--memory-reservation=*|--kernel-memory=*|--kernel-memory-tcp=*|--cpu-*=*|--cpuset-*=*|--pids-limit=*) ;;
+      --memory|--memory-swap|--memory-reservation|--kernel-memory|--kernel-memory-tcp|--cpu-*|--cpuset-*|--pids-limit) shift ;;
       *) ARGS+=("$1") ;;
     esac
     shift
@@ -1427,8 +1452,8 @@ elif [ "$COMMAND" = "update" ]; then
   fi
 
   if [ -n "$RESOURCES" ]; then
-    RESOURCES_JSON=$(jq -c 'del(.memory, .cpu)
-      | if .unified then .unified |= with_entries(select(.key | test("^(memory|cpu|cpuset)\\.") | not)) else . end' \
+    RESOURCES_JSON=$(jq -c 'del(.memory, .cpu, .pids)
+      | if .unified then .unified |= with_entries(select(.key | test("^(memory|cpu|cpuset|pids)\\.") | not)) else . end' \
       <<<"$RESOURCES_JSON") || error "cannot parse the resources given to 'update'"
     debug && log "update: resources passed to runc: $RESOURCES_JSON"
     debug && log "--- LOG ENDS ---"
